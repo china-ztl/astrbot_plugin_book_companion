@@ -1,0 +1,83 @@
+{
+  "chunk_size": {
+    "type": "int",
+    "default": 6000,
+    "min": 1000,
+    "max": 30000,
+    "description": "每块阅读字数",
+    "hint": "越大越省调用次数，但单次读完更慢"
+  },
+  "summary_max_chars": {
+    "type": "int",
+    "default": 650,
+    "min": 80,
+    "max": 1200,
+    "description": "读书笔记最大字数"
+  },
+  "provider_id": {
+    "type": "string",
+    "default": "",
+    "description": "总结用的模型",
+    "hint": "留空则跟随 AstrBot 默认模型"
+  },
+  "persona_prompt": {
+    "type": "text",
+    "default": "",
+    "description": "阅读者设定",
+    "hint": "留空则用当前会话人格；填写后按此设定写读书笔记"
+  },
+  "auto_read": {
+    "type": "bool",
+    "default": true,
+    "description": "自动连续阅读",
+    "hint": "关闭后需在面板手动点「读下一块」"
+  },
+  "read_interval_seconds": {
+    "type": "int",
+    "default": 8,
+    "min": 2,
+    "max": 3600,
+    "description": "两块之间的间隔秒数"
+  },
+  "search_snippet_chars": {
+    "type": "int",
+    "default": 400,
+    "min": 100,
+    "max": 2000,
+    "description": "检索返回的原文片段长度"
+  },
+  "search_max_hits": {
+    "type": "int",
+    "default": 3,
+    "min": 1,
+    "max": 10,
+    "description": "一次检索最多返回几条片段",
+    "hint": "条数 × 片段长度决定每次检索吃多少 token；3 条够用，5 条开始浪费"
+  },
+  "max_books": {
+    "type": "int",
+    "default": 50,
+    "min": 1,
+    "max": 500,
+    "description": "最多保留书籍数"
+  },
+  "shelf_max_books": {
+    "type": "int",
+    "default": 20,
+    "min": 1,
+    "max": 50,
+    "description": "每一轮塞进上下文的最多书数",
+    "hint": "越大她越容易记得全，但每轮都要吃 token；超出的部分会提示她改用 bookshelf_list"
+  },
+  "shelf_show_chapter": {
+    "type": "bool",
+    "default": true,
+    "description": "书架里带上「读到第几章」",
+    "hint": "让她知道自己读到第几章；每本多约 24 token，20 本约多 480 token"
+  },
+  "allow_search_tool": {
+    "type": "bool",
+    "default": true,
+    "description": "允许模型调用原文检索工具"
+  }
+}

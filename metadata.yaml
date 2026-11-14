@@ -1,0 +1,6 @@
+name: astrbot_plugin_book_companion
+display_name: 图文读书伴
+desc: 小说、散文、通识与专业书籍的图文阅读、读书笔记和跨会话回忆
+version: v0.1.0
+author: 图文读书伴
+repo: https://github.com/china-ztl/astrbot_plugin_book_companion
