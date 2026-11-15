@@ -121,8 +121,9 @@ dialog::backdrop{background:rgba(30,26,22,.42)}
       <input id="fTitle" placeholder="书名" required>
       <input id="fAuthor" placeholder="作者（可选）">
     </div>
-    <label>书籍文件（PDF / Markdown / TXT）<input type="file" id="rfFile" accept=".pdf,.md,.txt"></label>
+    <label>书籍文件（EPUB / AZW3 / MOBI / PDF / Markdown / TXT）<input type="file" id="rfFile" accept=".epub,.azw3,.mobi,.pdf,.md,.txt"></label>
     <div class="row"><input id="rfFirst" type="number" min="1" placeholder="PDF 起始页，默认 1"><input id="rfLast" type="number" min="1" placeholder="PDF 结束页，默认末页"></div>
+    <small>电子书按章导入，小节保留在章内。TXT 可识别章回标题，无章界的正文按篇幅分段。</small>
     <small>PDF 使用文件页码，页码留空可导入整本，每次最多 1000 页。阅读原页需要支持图片的模型。</small>
     <textarea id="fText" placeholder="把正文粘贴到这里。会自动按章节/段落切块，每块约 6000 字。"></textarea>
     <p class="hint" id="fCount">0 字</p>
@@ -133,6 +134,15 @@ dialog::backdrop{background:rgba(30,26,22,.42)}
   </form>
 </dialog>
 
+<dialog id="reloadDlg">
+  <form class="dlg" id="reloadForm">
+    <h3 id="reloadTitle"></h3>
+    <p>按当前规则重新划分正文。正文完全相同的块保留笔记和进度，改变的块需要重新阅读。正在阅读的书会先暂停。</p>
+    <label id="reloadFileLabel">可选原文件以恢复电子书目录（EPUB / AZW3 / MOBI）<input type="file" id="reloadFile" accept=".epub,.azw3,.mobi"></label>
+    <p id="reloadFormatHint" aria-live="polite"></p>
+    <div class="acts"><button type="button" id="cancelReload" autofocus>取消</button><button type="submit" class="primary" id="applyReload">确认重载</button></div>
+  </form>
+</dialog>
 <dialog id="settingsDlg">
   <form class="dlg settings" id="settingsForm">
     <h2>设置</h2>
@@ -268,8 +278,7 @@ function describeError(error){
 }
 
 function pct(book){
-  const total = book.chunk_count || 1;
-  return Math.round((book.done_count || 0) * 100 / total);
+  return book.total_chars > 0 ? (book.done_chars || 0) * 100 / book.total_chars : 0;
 }
 
 function isArchived(book){
@@ -306,7 +315,7 @@ function bookCard(book){
   tag.textContent = {pending:"待读", reading:"阅读中", paused:"已暂停", done:"已读完"}[book.status] || book.status;
   meta.append(tag);
   meta.append(Object.assign(document.createElement("span"),
-    {textContent: `${book.done_count || 0}/${book.chunk_count} 块 · ${(book.total_chars||0).toLocaleString()} 字`}));
+    {textContent: `已读 ${(book.done_chars || 0).toLocaleString()}/${(book.total_chars || 0).toLocaleString()} 字 · ${book.done_count || 0}/${book.chunk_count} 块`}));
   const bar = document.createElement("div");
   bar.className = "bar";
   const fill = document.createElement("span");
@@ -321,6 +330,16 @@ function bookCard(book){
       smallButton("删除", "danger", (event, btn) => { event.stopPropagation(); removeBook(book.book_id, btn); })
     );
   }else{
+    acts.append(smallButton("重载", "", event => {
+      event.stopPropagation();
+      document.getElementById("reloadForm").reset();
+      reloadDlg.dataset.bookId = book.book_id;
+      reloadDlg.dataset.previousFormat = book.source_format || "";
+      document.getElementById("reloadFileLabel").style.display = book.source_format === "pdf" ? "none" : "";
+      updateReloadFormatHint();
+      document.getElementById("reloadTitle").textContent = "重新载入《" + book.title + "》？";
+      reloadDlg.showModal();
+    }));
     acts.append(smallButton("归档", "", (event, btn) => { event.stopPropagation(); archiveBook(book.book_id, true, btn); }));
   }
 
@@ -335,7 +354,7 @@ let lastPanelSig = "";
 
 function shelfSignature(view){
   const list = (books || []).map(b => [b.book_id, b.status, b.done_count,
-    b.chunk_count, b.archived, b.failed_count].join(",")).join("|");
+    b.done_chars, b.total_chars, b.chunk_count, b.archived, b.failed_count].join(",")).join("|");
   return list + "#" + ((view && view.reading) || "") + "#" + (view && view.paused ? "1" : "0");
 }
 
@@ -517,7 +536,7 @@ function renderBook(book, chunks){
     box.className = "chunk " + (chunk.status === "done" ? "" : "pending");
     const head = document.createElement("div");
     head.className = "head";
-    head.textContent = chunk.page ? "PDF 第 " + chunk.page + " 页" : "阅读稿第 " + (chunk.idx + 1) + " 块";
+    head.textContent = chunk.page ? "PDF 第 " + chunk.page + " 页" : (chunk.chapter_title || "阅读稿第 " + (chunk.idx + 1) + " 块");
     const tag = document.createElement("span");
     tag.className = "tag " + (chunk.status === "done" ? "done" : chunk.status === "reading" ? "reading" : "");
     tag.textContent = { pending:"待读", reading:"阅读中", done:"已读", failed:"失败" }[chunk.status] || chunk.status;
@@ -547,6 +566,45 @@ async function act(action, bookId, okText){
     diag("请求失败：" + describeError(error)); toast(describeError(error), true);
   }
 }
+
+const reloadDlg = document.getElementById("reloadDlg");
+function updateReloadFormatHint(){
+  const file = document.getElementById("reloadFile").files[0];
+  const previous = reloadDlg.dataset.previousFormat.toUpperCase();
+  const selected = file ? file.name.split(".").pop().toUpperCase() : "";
+  let message = "将使用书架已保存的内容重载。";
+  if (previous === "PDF") message = "这本 PDF 已按原页保存，重载会沿用原页。";
+  else if (selected && selected === previous) message = "本次和上次都是 " + previous + " 格式。仍要使用所选文件，请点击「确认重载」。";
+  else if (selected && !previous) message = "上次导入时未记录格式，无法比较。本次选择的是 " + selected + "。";
+  else if (selected) message = "上次格式为 " + previous + "，本次选择的是 " + selected + "。";
+  document.getElementById("reloadFormatHint").textContent = message;
+}
+document.getElementById("reloadFile").addEventListener("change", updateReloadFormatHint);
+document.getElementById("cancelReload").onclick = () => reloadDlg.close();
+document.getElementById("reloadForm").onsubmit = async event => {
+  event.preventDefault();
+  const bookId = reloadDlg.dataset.bookId;
+  const btn = document.getElementById("applyReload");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const body = {action:"reload", book_id:bookId, confirmed:true};
+    const file = document.getElementById("reloadFile").files[0];
+    if (file) {
+      body.ebook = await asDataURL(file);
+      body.format = file.name.split(".").pop().toLowerCase();
+    }
+    const data = await api("/action", body);
+    reloadDlg.close();
+    toast(data.message || "重载完成");
+    await loadBooks();
+    if (current && current.book_id === bookId) await refreshCurrent();
+  } catch (error) {
+    toast(describeError(error), true);
+  } finally {
+    btn.disabled = false;
+  }
+};
 
 async function removeBook(bookId, btn){
   if (!confirmDelete(bookId, btn)) return;
@@ -856,7 +914,11 @@ document.getElementById("addForm").addEventListener("submit", async event => {
       body.pdf = await asDataURL(file);
       body.first = document.getElementById("rfFirst").value;
       body.last = document.getElementById("rfLast").value;
+    } else if (file && /\.(epub|azw3|mobi)$/i.test(file.name)) {
+      body.format = file.name.split(".").pop().toLowerCase();
+      body.ebook = await asDataURL(file);
     } else if (file) {
+      body.format = file.name.split(".").pop().toLowerCase();
       body.text = await file.text();
     }
     const book = await api("/add", body);

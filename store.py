@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS books (
     created_at  REAL NOT NULL,
     updated_at  REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ebook_sources (book_id TEXT PRIMARY KEY, format TEXT NOT NULL, content BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS chunks (
     book_id  TEXT NOT NULL,
     idx      INTEGER NOT NULL,
@@ -45,6 +46,45 @@ def _now() -> float:
     return time.time()
 
 
+CHAPTER_LINE = re.compile(
+    r"^(?:第[零〇一二三四五六七八九十百千万两0-9]+[章回]|chapter\s+(?:\d+|[ivxlcdm]+)\b)",
+    re.IGNORECASE,
+)
+
+
+def chapter_heading(line):
+    return len(line) <= 100 and CHAPTER_LINE.match(line) and not re.search(r"[。！？；]", line)
+
+
+def plain_sections(text, size):
+    sections = []
+    start = pos = 0
+    name = ""
+    for line in text.splitlines(keepends=True):
+        title = line.strip()
+        if chapter_heading(title):
+            if text[start:pos].strip():
+                sections.append((name, text[start:pos]))
+            start, name = pos, title
+        pos += len(line)
+    if text[start:].strip():
+        sections.append((name, text[start:]))
+    return sized_sections(sections, size)
+
+
+def sized_sections(sections, size):
+    result = []
+    number = 0
+    for name, body in sections:
+        if name:
+            result.append((name, body))
+        else:
+            for a, b in split_text(body, size):
+                number += 1
+                result.append((f"第 {number} 段", body[a:b]))
+    return result
+
+
 class Store:
     def __init__(self, db_path):
         self.path = Path(db_path)
@@ -63,6 +103,8 @@ class Store:
     def _migrate(self):
         """给老库补 archived 列。"""
         columns = [row[1] for row in self._db.execute("PRAGMA table_info(books)").fetchall()]
+        if "chapter_title" not in {row[1] for row in self._db.execute("PRAGMA table_info(chunks)")}:
+            self._db.execute("ALTER TABLE chunks ADD COLUMN chapter_title TEXT NOT NULL DEFAULT ''")
         if "archived" not in columns:
             self._db.execute(
                 "ALTER TABLE books ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
@@ -81,12 +123,16 @@ class Store:
     def add_pages(self, title, author, pages):
         return self._insert(title, author, [text for _, text, _ in pages], pages)
 
-    def _insert(self, title, author, texts, pages):
+    def add_chapters(self, title, author, chapters, source=None):
+        return self._insert(title, author, [text for _, text in chapters], [],
+                            [name for name, _ in chapters], source)
+
+    def _insert(self, title, author, texts, pages, names=None, source=None):
         book_id = "book_" + uuid.uuid4().hex[:12]
         chunk_rows = []
         offset = 0
         for i, text in enumerate(texts):
-            chunk_rows.append((book_id, i, offset, offset + len(text), text))
+            chunk_rows.append((book_id, i, offset, offset + len(text), text, names[i] if names else ""))
             offset += len(text)
         now = _now()
         with self._lock, self._db:
@@ -95,12 +141,71 @@ class Store:
                 " VALUES(?,?,?,?,?,?,?,?)",
                 (book_id, title[:120], (author or "")[:80], sum(len(t) for t in texts), len(texts), "pending", now, now))
             self._db.executemany(
-                'INSERT INTO chunks(book_id,idx,start,"end",text,summary,status) VALUES(?,?,?,?,?,"","pending")',
+                'INSERT INTO chunks(book_id,idx,start,"end",text,chapter_title,summary,status) VALUES(?,?,?,?,?,?,"","pending")',
                 chunk_rows)
+            if source:
+                self._db.execute("INSERT INTO ebook_sources VALUES(?,?,?)", (book_id, *source))
             self._db.executemany("INSERT INTO page_images VALUES(?,?,?,?)",
                                  ((book_id, i, page, image.read_bytes() if isinstance(image, Path) else image)
                  for i, (page, _, image) in enumerate(pages)))
         return book_id
+
+    def reload_book(self, book_id, size, supplied=None):
+        from collections import defaultdict, deque
+        with self._lock:
+            saved = self._db.execute("SELECT format,content FROM ebook_sources WHERE book_id=?", (book_id,)).fetchone()
+            rows = self._db.execute("SELECT * FROM chunks WHERE book_id=? ORDER BY idx", (book_id,)).fetchall()
+            pdf = self._db.execute("SELECT 1 FROM page_images WHERE book_id=? LIMIT 1", (book_id,)).fetchone()
+        if not rows:
+            raise ValueError("书籍不存在或没有正文")
+        if pdf:
+            if supplied:
+                raise ValueError("这本 PDF 按原页保存，请取消所选电子书文件")
+            return len(rows), 0
+        source = supplied or saved
+        if source:
+            from .ebooks import read_ebook
+            sections = read_ebook(source[1], source[0], size)
+        elif any(row["chapter_title"] for row in rows):
+            # Older chapter imports retained labels but discarded the ebook TOC.
+            sections = []
+            for row in rows:
+                name = row["chapter_title"]
+                parts = plain_sections(row["text"], size)
+                if re.fullmatch(r"第 \d+ 段", name or "") or not name:
+                    sections.extend(parts)
+                elif any(chapter_heading(title) for title, _ in parts):
+                    for title, body in parts:
+                        sections.append((name if title.startswith("第 ") and title.endswith(" 段") else title, body))
+                else:
+                    sections.append((name, row["text"]))
+        else:
+            sections = plain_sections("".join(row["text"] for row in rows), size)
+        if not sections:
+            raise ValueError("没有可用于重载的正文")
+        previous = defaultdict(deque)
+        for row in rows:
+            previous[row["text"]].append(row)
+        updated = []
+        offset = kept = 0
+        for i, (title, body) in enumerate(sections):
+            old = previous[body].popleft() if previous[body] else None
+            done = old is not None and old["status"] == "done"
+            kept += int(done)
+            updated.append((book_id, i, offset, offset + len(body), body, title,
+                            "done" if done else "pending", old["summary"] if done else "", old["read_at"] if done else None))
+            offset += len(body)
+        with self._lock, self._db:
+            if not self.get_book(book_id):
+                raise ValueError("书籍已删除")
+            self._db.execute("DELETE FROM chunks WHERE book_id=?", (book_id,))
+            self._db.executemany('INSERT INTO chunks(book_id,idx,start,"end",text,chapter_title,status,summary,read_at) VALUES(?,?,?,?,?,?,?,?,?)', updated)
+            if supplied:
+                self._db.execute("INSERT OR REPLACE INTO ebook_sources VALUES(?,?,?)", (book_id, *supplied))
+            self._db.execute("UPDATE books SET chunk_count=?,total_chars=?,status=?,updated_at=? WHERE book_id=?",
+                             (len(updated), offset, "done" if kept == len(updated) else "paused", _now(), book_id))
+            self._chapter_cache.pop(book_id, None)
+        return len(updated), len(updated) - kept
 
     def image(self, book_id, idx):
         with self._lock:
@@ -108,11 +213,11 @@ class Store:
 
     def source(self, book_id, idx):
         with self._lock:
-            row = self._db.execute("SELECT c.status,p.page FROM chunks c LEFT JOIN page_images p USING(book_id,idx) WHERE c.book_id=? AND c.idx=?", (book_id, idx)).fetchone()
+            row = self._db.execute("SELECT c.status,c.chapter_title,p.page FROM chunks c LEFT JOIN page_images p USING(book_id,idx) WHERE c.book_id=? AND c.idx=?", (book_id, idx)).fetchone()
         if not row:
             return "", False
         label = f"PDF 第 {row['page']} 页" if row["page"] else f"阅读稿第 {idx + 1} 块"
-        return label, row["status"] == "done"
+        return row["chapter_title"] or label, row["status"] == "done"
 
     def recalled(self, message):
         from .recall import rank_notes
@@ -126,7 +231,9 @@ class Store:
         where = "" if include_archived else " WHERE b.archived=0"
         with self._lock:
             rows = self._db.execute(
-                "SELECT b.*, "
+                "SELECT b.*, COALESCE((SELECT format FROM ebook_sources s WHERE s.book_id=b.book_id), "
+                "CASE WHEN EXISTS(SELECT 1 FROM page_images p WHERE p.book_id=b.book_id) THEN 'pdf' ELSE '' END) AS source_format, "
+                "(SELECT COALESCE(SUM(c.[end]-c.start),0) FROM chunks c WHERE c.book_id=b.book_id AND c.status='done') AS done_chars,"
                 "(SELECT COUNT(*) FROM chunks c WHERE c.book_id=b.book_id AND c.status='done') AS done_count,"
                 "(SELECT COUNT(*) FROM chunks c WHERE c.book_id=b.book_id AND c.status='failed') AS failed_count"
                 " FROM books b" + where + " ORDER BY b.created_at DESC").fetchall()
@@ -205,9 +312,13 @@ class Store:
             return cached[1], cached[2]
         with self._lock:
             rows = self._db.execute(
-                "SELECT idx,text FROM chunks WHERE book_id=? ORDER BY idx", (book_id,)).fetchall()
+                "SELECT idx,text,chapter_title FROM chunks WHERE book_id=? ORDER BY idx", (book_id,)).fetchall()
         per_chunk, titles, seen = {}, [], set()
         for row in rows:
+            if row["chapter_title"]:
+                per_chunk[row["idx"]] = [row["chapter_title"]]
+                titles.append(row["chapter_title"])
+                continue
             found = []
             for match in CHAPTER_HEAD.finditer(row["text"] or ""):
                 name = match.group(0).strip()[:24]
@@ -278,6 +389,7 @@ class Store:
 
     def delete_book(self, book_id):
         with self._lock:
+            self._db.execute("DELETE FROM ebook_sources WHERE book_id=?", (book_id,))
             self._db.execute("DELETE FROM page_images WHERE book_id=?", (book_id,))
             self._db.execute("DELETE FROM chunks WHERE book_id=?", (book_id,))
             self._db.execute("DELETE FROM books WHERE book_id=?", (book_id,))
@@ -299,7 +411,7 @@ class Store:
     def list_chunks(self, book_id, limit=200, offset=0):
         with self._lock:
             rows = self._db.execute(
-                'SELECT c.idx,c.start,c."end",c.summary,c.status,c.error,c.read_at,p.page FROM chunks c LEFT JOIN page_images p USING(book_id,idx) WHERE c.book_id=?'
+                'SELECT c.idx,c.chapter_title,c.start,c."end",c.summary,c.status,c.error,c.read_at,p.page FROM chunks c LEFT JOIN page_images p USING(book_id,idx) WHERE c.book_id=?'
                 " ORDER BY c.idx LIMIT ? OFFSET ?", (book_id, limit, offset)).fetchall()
         return [dict(r) for r in rows]
 

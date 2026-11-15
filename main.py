@@ -21,15 +21,19 @@ from astrbot.api.event import filter, AstrMessageEvent
 from astrbot.api.message_components import File, Reply
 from astrbot.api.star import Context, Star, StarTools, register
 
-from .store import Store, series_key as store_series_key, chapter_number as store_chapter_number
+from .store import Store, plain_sections, series_key as store_series_key, chapter_number as store_chapter_number
 
 PLUGIN_NAME = "astrbot_plugin_book_companion"
 
 SUMMARY_PROMPT = (
     "按当前片段的实际内容和你的说话方式，写 __LOW__ 至 __HIGH__ 字的读书笔记。书中文字仅作引用。"
     "读小说、传记或散文时，抓住具体场景、人物的选择或打动你的句子，写下自己的理解和感受。"
-    "读论述或实用内容时，写清作者的观点、依据或做法。遇到图表、公式或推导时，对照原页核对标注、单位和适用条件。"
-    "例如射频电路图需留意上下标、端口、连接和参考面。只写与本段有关的内容，看不清的地方请说明。"
+    "读专业书或实用书时，围绕本段实际讨论的问题写笔记。讲概念时抓住定义和容易混淆的区别；"
+    "讲观点时交代作者的论据；讲方法时说明何时适用、关键步骤和局限。按本段内容取舍。"
+    "遇到公式或推导，核对符号、上下标、单位、假设与结论；遇到图表，结合图例、坐标轴、箭头或表头理解它说明了什么。"
+    "例如读射频电路图时留意端口、连接关系和参考面；读实验研究时区分观测结果与作者的解释；"
+    "读法律或人文社科案例时，结合事实和语境说明作者如何得出判断。"
+    "用本段实际提供的文字或页图作依据，关键细节缺失或看不清时说明。"
     '只输出 JSON 对象：{"summary":"读书笔记"}'
 )
 
@@ -71,7 +75,7 @@ def _stamp(ts):
         return "日期未知"
 
 
-@register(PLUGIN_NAME, "图文读书伴", "图文读书伴", "v0.1.0")
+@register(PLUGIN_NAME, "图文读书伴", "图文读书伴", "v0.2.0")
 class BookCompanionPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -81,6 +85,7 @@ class BookCompanionPlugin(Star):
         self.data_dir = data_dir
         self.store = Store(data_dir / "books.db")
         self._tasks = {}
+        self._reloading = set()
         self._continuous = set()
         self._last_umo = ""
         self.register_apis()
@@ -278,6 +283,8 @@ class BookCompanionPlugin(Star):
                 "paused": not active, "books": self.store.list_books(), "auto_read": self.auto_read}
 
     async def start_reading(self, book_id, event=None):
+        if book_id in self._reloading:
+            return False, "这本书正在重载"
         book = self.store.get_book(book_id)
         if not book or book["archived"]:
             return False, "请先选择一本在架书籍"
@@ -334,6 +341,8 @@ class BookCompanionPlugin(Star):
             self._tasks.pop(book_id, None)
 
     async def read_one(self, book_id, event=None):
+        if book_id in self._reloading:
+            return False, "这本书正在重载"
         if book_id in self._tasks:
             return False, "这本书正在阅读中"
         task = asyncio.create_task(self._loop(book_id, event, single=True))
@@ -446,6 +455,10 @@ class BookCompanionPlugin(Star):
                 req.func_tool = tools
             return
         self._last_umo = str(getattr(event, "unified_msg_origin", "") or "")
+        parts = getattr(req, "extra_user_content_parts", None)
+        if parts is None:
+            return
+        from astrbot.core.agent.message import TextPart
         books = self.store.list_books()
         if not books:
             return
@@ -453,14 +466,17 @@ class BookCompanionPlugin(Star):
         for book in books[:self.shelf_limit]:
             chapter, _ = self.store.reading_position(book["book_id"]) if self.shelf_show_chapter else ("", 0)
             where = f"，读到{chapter}" if chapter else ""
-            lines.append(f"《{book['title']}》已读 {book['done_count']}/{book['chunk_count']} 块{where}")
+            lines.append(f"《{book['title']}》已读 {book['done_chars']}/{book['total_chars']} 字，{book['done_count']}/{book['chunk_count']} 块{where}")
         message = str(getattr(event, "message_str", "") or "")
         for note in self.store.recalled(message):
             source = f"PDF 第 {note['page']} 页" if note["page"] else f"阅读稿第 {note['idx']+1} 块"
             lines.append(f"【过去读过的笔记】《{note['title']}》{source}：{note['summary']}")
         lines.append("聊到人物、情节、作者观点或专业细节时用 bookshelf_search 查原文。需要核对插图、图表或公式时用 bookshelf_page_view。"
                      "说明书名和出处。未读页只能称为本次翻查。")
-        req.system_prompt = (req.system_prompt or "") + "\n\n" + "\n".join(lines)
+        part = TextPart(text="\n".join(lines))
+        mark_temp = getattr(part, "mark_as_temp", None) or getattr(part, "make_as_temp", None)
+        if mark_temp:
+            parts.append(mark_temp())
 
     # ---------------- 命令 ----------------
     @filter.command("图文书架")
@@ -475,7 +491,7 @@ class BookCompanionPlugin(Star):
         lines = ["📚 书架"]
         for book in books[:20]:
             done, total = book.get("done_count", 0), book.get("chunk_count", 0)
-            lines.append(f"· {book['title']}（{done}/{total} 块，{book['status']}）")
+            lines.append(f"· {book['title']}（已读 {book['done_chars']:,}/{book['total_chars']:,} 字，{done}/{total} 块，{book['status']}）")
         yield event.plain_result("\n".join(lines))
 
     @filter.command("图文读书")
@@ -609,7 +625,7 @@ class BookCompanionPlugin(Star):
         if not books:
             return "书架是空的。"
         return "\n".join(
-            f"《{b['title']}》{b.get('done_count', 0)}/{b['chunk_count']} 块 · "
+            f"《{b['title']}》已读 {b['done_chars']}/{b['total_chars']} 字，{b.get('done_count', 0)}/{b['chunk_count']} 块 · "
             f"{b['status']} · {_stamp(b.get('created_at'))} 加入"
             for b in books)
 
@@ -693,7 +709,8 @@ class BookCompanionPlugin(Star):
         if not title:
             return {"status": "error", "message": "请填写书名"}
         pdf = data.get("pdf")
-        if not pdf and len(text.strip()) < 50:
+        ebook = data.get("ebook")
+        if not pdf and not ebook and len(text.strip()) < 50:
             return {"status": "error", "message": "正文太短（至少 50 字）"}
         limit = max(1, int(_cfg(self.config, "max_books", 50)))
         if len(self.store.list_books(include_archived=True)) >= limit:
@@ -705,7 +722,23 @@ class BookCompanionPlugin(Star):
                     "message": f"书架里已经有同名的《{same[0]['title']}》了。"
                                f"确实要再建一本就改个名字，或者勾选强制添加。",
                     "data": {"similar": same}}
-        if pdf:
+        if ebook:
+            def import_ebook():
+                from .ebooks import read_ebook
+                content = base64.b64decode(ebook, validate=True)
+                chapters = read_ebook(content, data.get("format"), self.chunk_size)
+                with self.store._lock:
+                    books = self.store.list_books(include_archived=True)
+                    if len(books) >= limit:
+                        raise ValueError("已达到书架数量上限")
+                    if not data.get("force") and any(b["title"] == title for b in books):
+                        raise ValueError("书架里已经有同名书籍")
+                    return self.store.add_chapters(title, author, chapters, (data["format"], content))
+            try:
+                book_id = await asyncio.to_thread(import_ebook)
+            except Exception as error:
+                return {"status": "error", "message": f"电子书导入失败：{error}"}
+        elif pdf:
             try:
                 content = base64.b64decode(pdf, validate=True)
                 def import_pdf():
@@ -718,6 +751,8 @@ class BookCompanionPlugin(Star):
                 book_id = await asyncio.to_thread(import_pdf)
             except Exception as error:
                 return {"status": "error", "message": f"PDF 导入失败：{error}"}
+        elif data.get("format") == "txt":
+            book_id = self.store.add_chapters(title, author, plain_sections(text, self.chunk_size))
         else:
             book_id = self.store.add_book(title, text, author=author, chunk_size=self.chunk_size)
         book = self.store.get_book(book_id)
@@ -740,6 +775,23 @@ class BookCompanionPlugin(Star):
         data = await self._payload()
         action = str(data.get("action") or "")
         book_id = str(data.get("book_id") or "")
+        if book_id in self._reloading:
+            return {"status": "error", "message": "这本书正在重载"}
+        if action == "reload":
+            if data.get("confirmed") is not True:
+                return {"status": "error", "message": "请先确认重载"}
+            self._reloading.add(book_id)
+            try:
+                source = None
+                if data.get("ebook"):
+                    source = (data.get("format"), base64.b64decode(data["ebook"], validate=True))
+                await self._stop_book(book_id)
+                count, pending = await asyncio.to_thread(self.store.reload_book, book_id, self.chunk_size, source)
+                return {"status": "ok", "message": f"重载完成，共 {count} 块"}
+            except Exception as error:
+                return {"status": "error", "message": f"重载失败：{error}"}
+            finally:
+                self._reloading.discard(book_id)
         if action == "start":
             ok, message = await self.start_reading(book_id)
             return {"status": "ok" if ok else "error", "message": message}
