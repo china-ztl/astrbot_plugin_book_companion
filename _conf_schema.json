@@ -17,8 +17,9 @@
   "provider_id": {
     "type": "string",
     "default": "",
-    "description": "总结用的模型",
-    "hint": "留空则跟随 AstrBot 默认模型"
+    "_special": "select_provider",
+    "description": "读书专用模型",
+    "hint": "留空则跟随 AstrBot 当前默认对话模型；也可单独指定文笔更好或更划算的模型"
   },
   "persona_prompt": {
     "type": "text",
@@ -30,7 +31,7 @@
     "type": "bool",
     "default": true,
     "description": "自动连续阅读",
-    "hint": "关闭后需在面板手动点「读下一块」"
+    "hint": "关闭后需在面板手动点「读下一章」"
   },
   "read_interval_seconds": {
     "type": "int",
@@ -73,12 +74,30 @@
     "type": "bool",
     "default": true,
     "description": "书架里带上「读到第几章」",
-    "hint": "让她知道自己读到第几章；每本多约 24 token，20 本约多 480 token"
+    "hint": "让她知道自己读到第几章；极简格式下每本仅多约 6～10 token"
+  },
+  "shelf_compact_inject": {
+    "type": "bool",
+    "default": true,
+    "description": "极简书目索引（省 token）",
+    "hint": "开启后仅在本轮临时尾注带极简书名与状态，不破坏前缀缓存且大幅节省每轮字数"
+  },
+  "auto_recall": {
+    "type": "bool",
+    "default": true,
+    "description": "聊书时轻量自动回忆笔记",
+    "hint": "仅当消息命中书名、人物或高区分度专词时临时召回最多 2 条精简笔记（≤400 字），闲聊时零注入"
   },
   "allow_search_tool": {
     "type": "bool",
     "default": true,
     "description": "允许模型调用原文检索工具"
+  },
+  "quiet_hours": {
+    "type": "string",
+    "default": "23:30-07:30",
+    "description": "慢读主动分享安静时段",
+    "hint": "例如 23:30-07:30，此时段内不会主动发送慢读分享消息；留空表示不限制"
   },
   "shelf_visibility": {
     "type": "string",

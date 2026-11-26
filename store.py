@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
-"""书架数据层：书籍、分块、技术笔记、原文检索。
+"""书架数据层：书籍、分块、阅读风格、杂页软跳过、共读防剧透、总评档案、共读批注、慢读计划与检索。
 
-只依赖标准库，线程内共享一个连接并加锁，够用且可控。
+只依赖标准库，线程内共享一个连接并加锁，保持向后兼容平滑迁移。
 """
 
 import difflib
+import json
 import math
 import re
 import sqlite3
@@ -15,15 +16,23 @@ from pathlib import Path
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS books (
-    book_id     TEXT PRIMARY KEY,
-    title       TEXT NOT NULL,
-    author      TEXT NOT NULL DEFAULT '',
-    total_chars INTEGER NOT NULL DEFAULT 0,
-    chunk_count INTEGER NOT NULL DEFAULT 0,
-    status      TEXT NOT NULL DEFAULT 'pending',
-    archived    INTEGER NOT NULL DEFAULT 0,
-    created_at  REAL NOT NULL,
-    updated_at  REAL NOT NULL
+    book_id             TEXT PRIMARY KEY,
+    title               TEXT NOT NULL,
+    author              TEXT NOT NULL DEFAULT '',
+    total_chars         INTEGER NOT NULL DEFAULT 0,
+    chunk_count         INTEGER NOT NULL DEFAULT 0,
+    status              TEXT NOT NULL DEFAULT 'pending',
+    archived            INTEGER NOT NULL DEFAULT 0,
+    reading_style       TEXT NOT NULL DEFAULT 'auto',
+    co_read_enabled     INTEGER NOT NULL DEFAULT 0,
+    co_read_chapter     INTEGER NOT NULL DEFAULT 0,
+    overview            TEXT NOT NULL DEFAULT '',
+    characters_json     TEXT NOT NULL DEFAULT '',
+    quotes_json         TEXT NOT NULL DEFAULT '',
+    overview_updated_at REAL,
+    schedule_json       TEXT NOT NULL DEFAULT '',
+    created_at          REAL NOT NULL,
+    updated_at          REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS ebook_sources (book_id TEXT PRIMARY KEY, format TEXT NOT NULL, content BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS chunks (
@@ -39,7 +48,36 @@ CREATE TABLE IF NOT EXISTS chunks (
     PRIMARY KEY (book_id, idx)
 );
 CREATE INDEX IF NOT EXISTS chunks_status ON chunks (status);
+CREATE TABLE IF NOT EXISTS shared_notes (
+    note_id    TEXT PRIMARY KEY,
+    book_id    TEXT NOT NULL,
+    chunk_idx  INTEGER NOT NULL DEFAULT -1,
+    content    TEXT NOT NULL,
+    source     TEXT NOT NULL DEFAULT 'chat',
+    created_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS shared_notes_book ON shared_notes (book_id, chunk_idx);
+CREATE TABLE IF NOT EXISTS plugin_state (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
 """
+
+VALID_STYLES = ("auto", "literature", "history", "technical")
+
+DEFAULT_SCHEDULE = {
+    "enabled": False,
+    "mode": "per_day",       # per_day | target_days
+    "per_day": 2,
+    "target_days": 30,
+    "time": "21:00",
+    "share_enabled": False,
+    "wait_for_user": False,
+    "max_lead": 3,
+    "last_run_date": "",
+    "today_done": 0,
+    "last_shared_date": "",
+}
 
 
 def _now() -> float:
@@ -67,6 +105,153 @@ NUMBERED_ITEM_LINE = re.compile(
 MD_HEADING_LINE = re.compile(r"^(#{1,3})[ \t]+(.+?)(?:[ \t]+#+)?\s*$")
 MD_FENCE_LINE = re.compile(r"^\s*(```|~~~)")
 PLAIN_SEGMENT_TITLE = re.compile(r"^第 \d+ 段$")
+
+# 杂页双重判定：标题命中的纯出版元信息页 + 正文长度与特征核对（宁可漏过，绝不误杀正文）
+JUNK_TITLE_RE = re.compile(
+    r"^(?:版权页|版權頁|版权信息|版權信息|版权声明|版權聲明|版权说明|版权所有|版权|"
+    r"扉页|扉頁|书名页|書名頁|内封|内封页|封面|封底|封底页|书脊|前勒口|后勒口|勒口|"
+    r"出版信息|出版说明|出版后记|出版後記|图书在版编目|在版编目|cip数据|编目数据|"
+    r"制作信息|制作说明|电子书制作|电子版说明|免责声明|致谢声明|"
+    r"copyright(?:\s*page)?|title\s*page|half\s*title|colophon|imprint|cover|back\s*cover|front\s*cover|about\s*the\s*publisher)$",
+    re.IGNORECASE,
+)
+
+JUNK_BODY_MARKERS = re.compile(
+    r"(?:ISBN|图书在版编目|CIP|出版社|出版发行|出版时间|印刷厂|印次|版次|开本|印张|字数|"
+    r"版权所有|著作权|侵权必究|未经.*许可|翻印必究|仅供个人学习|下载后.*删除|禁止.*商用|"
+    r"排版制作|排版|校对|责任编辑|装帧设计|策划编辑|电子书制作|All\s+rights\s+reserved|"
+    r"Copyright\s*©?|Published\s+by|©\s*\d{4})",
+    re.IGNORECASE,
+)
+
+JUNK_STRONG_MARKERS = re.compile(
+    r"(?:ISBN|图书在版编目|CIP|版权所有|著作权|侵权必究|未经.*许可|翻印必究|"
+    r"仅供个人学习|下载后.*删除|禁止.*商用|责任编辑|印次|版次|出版发行|All\s+rights\s+reserved|Published\s+by)",
+    re.IGNORECASE,
+)
+
+TECH_TITLE_RE = re.compile(
+    r"(?:讲义|教材|原理|导论|教程|指南|算法|工程|设计|电路|微波|射频|通信|编程|代码|开发|"
+    r"法学|刑法|民法|宪法|行政法|商法|经济学|金融学|统计学|概率|微积分|线性代数|数学|物理|化学|医学|"
+    r"手册|实务|源码|架构|系统|网络|数据库|机器学习|深度学习|人工智能|手册|考纲|解析|真题)",
+    re.IGNORECASE,
+)
+
+HISTORY_TITLE_RE = re.compile(
+    r"(?:历史|通史|简史|断代史|思想史|文明史|艺术史|科学史|金融史|传记|年谱|实录|帝国|王朝|兴衰|"
+    r"那些事|十五年|民国|明朝|宋朝|唐朝|清朝|汉朝|秦朝|魏晋|战国|春秋|罗马|希腊|欧洲史|中国史|"
+    r"社会学|人类学|政治学|战略|战争|战役|回忆录|自传|评传|大传|别传|列传|本纪)",
+    re.IGNORECASE,
+)
+
+
+def is_junk_section(title, body, idx=0, total=1):
+    """精准双条件判定版权页、扉页、封底等无正文杂页。
+
+    安全红线：
+    - 超过 900 字绝不误杀
+    - 正文常见章回/序跋标题绝不误杀
+    """
+    clean_title = re.sub(r"[\s·•:：\-—_【】\[\]()（）《》]+", " ", str(title or "")).strip()
+    compact_title = clean_title.replace(" ", "")
+    clean_body = re.sub(r"\s+", " ", str(body or "")).strip()
+    body_len = len(clean_body)
+    if not clean_body:
+        return True
+    if body_len > 900:
+        return False
+    if clean_title and (chapter_heading(clean_title) or _front_back_heading(clean_title)):
+        return False
+
+    # 条件 1：标题明确命中杂页词（如「版权信息」「扉页」「封底」「Copyright」）
+    if clean_title and (JUNK_TITLE_RE.fullmatch(clean_title) or JUNK_TITLE_RE.fullmatch(compact_title)):
+        if body_len <= 240:
+            return True
+        if len(JUNK_BODY_MARKERS.findall(clean_body)) >= 1:
+            return True
+        return False
+
+    # 条件 2：位于全书首尾（前 3 块或后 2 块）且短小并含多重强出版元信息特征
+    near_edge = idx <= 2 or (total > 0 and idx >= total - 2)
+    if near_edge and body_len <= 480:
+        strong_hits = {m.group(0).lower() for m in JUNK_STRONG_MARKERS.finditer(clean_body)}
+        if len(strong_hits) >= 2:
+            return True
+    return False
+
+
+def infer_reading_style(title, source_format="", sample_text=""):
+    """按书名、格式与少量样例推断阅读风格：literature / history / technical。"""
+    t = str(title or "").strip()
+    fmt = str(source_format or "").strip().lower()
+    if TECH_TITLE_RE.search(t):
+        return "technical"
+    if HISTORY_TITLE_RE.search(t):
+        return "history"
+    sample = str(sample_text or "")[:1500]
+    if fmt == "pdf":
+        tech_hits = len(re.findall(r"(?:定理|引理|推论|公式|方程|矩阵|阻抗|频谱|法条|构成要件|判例|定义\s*\d|图\s*\d+\.\d+|表\s*\d+\.\d+)", sample))
+        if tech_hits >= 2:
+            return "technical"
+    if re.search(r"(?:公元|年号|皇帝|朝廷|宰相|诏书|奏折|史料|史记|资治通鉴)", sample) and len(re.findall(r"(?:公元|朝廷|皇帝|奏折|史料|宰相)", sample)) >= 3:
+        return "history"
+    return "literature"
+
+
+def normalize_schedule(raw):
+    """规范化慢读计划配置字典，保证字段齐全且在安全范围内。"""
+    data = dict(DEFAULT_SCHEDULE)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                raw = parsed
+            else:
+                raw = {}
+        except Exception:
+            raw = {}
+    if isinstance(raw, dict):
+        data["enabled"] = bool(raw.get("enabled", data["enabled"]))
+        mode = str(raw.get("mode") or data["mode"]).strip()
+        data["mode"] = mode if mode in ("per_day", "target_days") else "per_day"
+        try:
+            data["per_day"] = max(1, min(50, int(raw.get("per_day", data["per_day"]))))
+        except (TypeError, ValueError):
+            pass
+        try:
+            data["target_days"] = max(1, min(365, int(raw.get("target_days", data["target_days"]))))
+        except (TypeError, ValueError):
+            pass
+        tm = str(raw.get("time") or data["time"]).strip()
+        if re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", tm):
+            data["time"] = tm
+        data["share_enabled"] = bool(raw.get("share_enabled", data["share_enabled"]))
+        data["wait_for_user"] = bool(raw.get("wait_for_user", data["wait_for_user"]))
+        try:
+            data["max_lead"] = max(0, min(50, int(raw.get("max_lead", data["max_lead"]))))
+        except (TypeError, ValueError):
+            pass
+        for key in ("last_run_date", "last_shared_date"):
+            val = str(raw.get(key) or "").strip()
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", val):
+                data[key] = val
+        try:
+            data["today_done"] = max(0, int(raw.get("today_done", data["today_done"])))
+        except (TypeError, ValueError):
+            pass
+    return data
+
+
+def _parse_json_list(raw):
+    if not raw:
+        return []
+    if isinstance(raw, list):
+        return raw
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, list) else []
+    except Exception:
+        return []
 
 
 def chapter_heading(line):
@@ -147,7 +332,6 @@ def markdown_sections(text, size):
     if not target_level:
         return plain_sections(text, size, allow_markdown=False)
     marks = [(pos, title) for pos, level, title in headings if level == target_level]
-    # 如果全文开头只有一行「# 书名」紧跟着第一个「## 章节」，避免单独切成几字的空标题块
     if target_level > 1 and marks:
         first_pos = marks[0][0]
         preamble_lines = [ln.strip() for ln in text[:first_pos].splitlines() if ln.strip()]
@@ -187,7 +371,6 @@ def plain_sections(text, size, allow_markdown=True):
     elif tier1:
         marks = sorted(tier1 + tier2, key=lambda item: item[0])
     elif len(numbered) >= 2:
-        # 仅当相邻编号之间平均正文长度足够（>= 200 字）时才视为分篇，防止把正文里的短清单误切
         spans = [numbered[i + 1][0] - numbered[i][0] for i in range(len(numbered) - 1)]
         spans.append(len(text) - numbered[-1][0])
         if spans and (sum(spans) / len(spans)) >= 200:
@@ -229,47 +412,84 @@ class Store:
             self._db.commit()
 
     def _migrate(self):
-        """给老库补 archived 列。"""
-        columns = [row[1] for row in self._db.execute("PRAGMA table_info(books)").fetchall()]
-        if "chapter_title" not in {row[1] for row in self._db.execute("PRAGMA table_info(chunks)")}:
+        """平滑迁移老库，只增量补列与建表，绝不清空原有书籍和笔记。"""
+        book_cols = {row[1] for row in self._db.execute("PRAGMA table_info(books)").fetchall()}
+        chunk_cols = {row[1] for row in self._db.execute("PRAGMA table_info(chunks)").fetchall()}
+        if "chapter_title" not in chunk_cols:
             self._db.execute("ALTER TABLE chunks ADD COLUMN chapter_title TEXT NOT NULL DEFAULT ''")
-        if "archived" not in columns:
-            self._db.execute(
-                "ALTER TABLE books ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+        add_book_cols = (
+            ("archived", "INTEGER NOT NULL DEFAULT 0"),
+            ("reading_style", "TEXT NOT NULL DEFAULT 'auto'"),
+            ("co_read_enabled", "INTEGER NOT NULL DEFAULT 0"),
+            ("co_read_chapter", "INTEGER NOT NULL DEFAULT 0"),
+            ("overview", "TEXT NOT NULL DEFAULT ''"),
+            ("characters_json", "TEXT NOT NULL DEFAULT ''"),
+            ("quotes_json", "TEXT NOT NULL DEFAULT ''"),
+            ("overview_updated_at", "REAL"),
+            ("schedule_json", "TEXT NOT NULL DEFAULT ''"),
+        )
+        for col, spec in add_book_cols:
+            if col not in book_cols:
+                self._db.execute(f"ALTER TABLE books ADD COLUMN {col} {spec}")
 
     def close(self):
         with self._lock:
             self._db.close()
 
+    # ---------- 插件运行态键值 ----------
+    def get_state(self, key, default=""):
+        with self._lock:
+            row = self._db.execute("SELECT value FROM plugin_state WHERE key=?", (str(key),)).fetchone()
+        return row["value"] if row else default
+
+    def set_state(self, key, value):
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO plugin_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (str(key), str(value or "")),
+            )
+
     # ---------- 书 ----------
-    def add_book(self, title, text, author="", chunk_size=6000):
+    def add_book(self, title, text, author="", chunk_size=6000, reading_style="auto"):
         title = (title or "").strip() or "未命名"
         text = text or ""
         chunks = split_text(text, chunk_size)
-        return self._insert(title, author, [text[a:b] for a, b in chunks], [])
-    
-    def add_pages(self, title, author, pages):
-        return self._insert(title, author, [text for _, text, _ in pages], pages)
+        return self._insert(title, author, [text[a:b] for a, b in chunks], [], reading_style=reading_style)
 
-    def add_chapters(self, title, author, chapters, source=None):
+    def add_pages(self, title, author, pages, reading_style="auto"):
+        return self._insert(title, author, [text for _, text, _ in pages], pages, reading_style=reading_style)
+
+    def add_chapters(self, title, author, chapters, source=None, reading_style="auto"):
         return self._insert(title, author, [text for _, text in chapters], [],
-                            [name for name, _ in chapters], source)
+                            [name for name, _ in chapters], source, reading_style=reading_style)
 
-    def _insert(self, title, author, texts, pages, names=None, source=None):
+    def _insert(self, title, author, texts, pages, names=None, source=None, reading_style="auto"):
         book_id = "book_" + uuid.uuid4().hex[:12]
+        style = reading_style if reading_style in VALID_STYLES else "auto"
+        total = len(texts)
+        is_pdf = bool(pages)
+        skip_flags = [
+            (not is_pdf) and is_junk_section(names[i] if names else "", texts[i], i, total)
+            for i in range(total)
+        ]
+        # 保护：绝不把整本书所有块全部跳过
+        if total > 0 and all(skip_flags):
+            skip_flags = [False] * total
+
         chunk_rows = []
         offset = 0
         for i, text in enumerate(texts):
-            chunk_rows.append((book_id, i, offset, offset + len(text), text, names[i] if names else ""))
+            status = "skipped" if skip_flags[i] else "pending"
+            chunk_rows.append((book_id, i, offset, offset + len(text), text, names[i] if names else "", status))
             offset += len(text)
         now = _now()
         with self._lock, self._db:
             self._db.execute(
-                "INSERT INTO books(book_id,title,author,total_chars,chunk_count,status,created_at,updated_at)"
-                " VALUES(?,?,?,?,?,?,?,?)",
-                (book_id, title[:120], (author or "")[:80], sum(len(t) for t in texts), len(texts), "pending", now, now))
+                "INSERT INTO books(book_id,title,author,total_chars,chunk_count,status,reading_style,created_at,updated_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?)",
+                (book_id, title[:120], (author or "")[:80], sum(len(t) for t in texts), len(texts), "pending", style, now, now))
             self._db.executemany(
-                'INSERT INTO chunks(book_id,idx,start,"end",text,chapter_title,summary,status) VALUES(?,?,?,?,?,?,"","pending")',
+                'INSERT INTO chunks(book_id,idx,start,"end",text,chapter_title,summary,status) VALUES(?,?,?,?,?,?,"",?)',
                 chunk_rows)
             if source:
                 self._db.execute("INSERT INTO ebook_sources VALUES(?,?,?)", (book_id, *source))
@@ -303,7 +523,6 @@ class Store:
             from .ebooks import read_ebook
             sections = read_ebook(source[1], source[0], size)
         elif any(row["chapter_title"] and not PLAIN_SEGMENT_TITLE.fullmatch(row["chapter_title"]) for row in rows):
-            # Older chapter imports retained labels but discarded the ebook TOC.
             sections = []
             for row in rows:
                 name = row["chapter_title"]
@@ -322,15 +541,30 @@ class Store:
         previous = defaultdict(deque)
         for row in rows:
             previous[row["text"]].append(row)
+        total = len(sections)
+        skip_flags = [is_junk_section(title, body, i, total) for i, (title, body) in enumerate(sections)]
+        if total > 0 and all(skip_flags):
+            skip_flags = [False] * total
+
         updated = []
-        offset = kept = 0
+        offset = kept = skipped = 0
         for i, (title, body) in enumerate(sections):
             old = previous[body].popleft() if previous[body] else None
-            done = old is not None and old["status"] == "done"
-            kept += int(done)
-            updated.append((book_id, i, offset, offset + len(body), body, title,
-                            "done" if done else "pending", old["summary"] if done else "", old["read_at"] if done else None))
+            done = old is not None and old["status"] == "done" and not skip_flags[i]
+            if skip_flags[i]:
+                st = "skipped"
+                skipped += 1
+                summary, read_at = (old["summary"] if old else ""), (old["read_at"] if old else None)
+            elif done:
+                st = "done"
+                kept += 1
+                summary, read_at = old["summary"], old["read_at"]
+            else:
+                st = "pending"
+                summary, read_at = "", None
+            updated.append((book_id, i, offset, offset + len(body), body, title, st, summary, read_at))
             offset += len(body)
+        readable = total - skipped
         with self._lock, self._db:
             if not self.get_book(book_id):
                 raise ValueError("书籍已删除")
@@ -340,10 +574,11 @@ class Store:
                 self._db.execute("INSERT OR REPLACE INTO ebook_sources VALUES(?,?,?)", (book_id, *supplied))
             elif clear_ebook_source:
                 self._db.execute("DELETE FROM ebook_sources WHERE book_id=?", (book_id,))
+            new_status = "done" if readable > 0 and kept == readable else "paused"
             self._db.execute("UPDATE books SET chunk_count=?,total_chars=?,status=?,updated_at=? WHERE book_id=?",
-                             (len(updated), offset, "done" if kept == len(updated) else "paused", _now(), book_id))
+                             (len(updated), offset, new_status, _now(), book_id))
             self._chapter_cache.pop(book_id, None)
-        return len(updated), len(updated) - kept
+        return readable, readable - kept
 
     def image(self, book_id, idx):
         with self._lock:
@@ -357,25 +592,321 @@ class Store:
         label = f"PDF 第 {row['page']} 页" if row["page"] else f"阅读稿第 {idx + 1} 块"
         return row["chapter_title"] or label, row["status"] == "done"
 
-    def recalled(self, message):
-        from .recall import rank_notes
-        with self._lock:
-            rows = self._db.execute("""SELECT b.title,c.idx,c.summary,p.page FROM chunks c
-                JOIN books b USING(book_id) LEFT JOIN page_images p USING(book_id,idx)
-                WHERE b.archived=0 AND c.status='done' AND c.summary!=''""").fetchall()
-        return rank_notes(message, rows)
-
     def book_unit(self, book_id):
         """返回该书在界面中的展示单位：PDF 为「页」，按章切分为「章」，按字数分段为「段」。"""
         with self._lock:
             if self._db.execute("SELECT 1 FROM page_images WHERE book_id=? LIMIT 1", (book_id,)).fetchone():
                 return "页"
             if self._db.execute(
-                "SELECT 1 FROM chunks WHERE book_id=? AND chapter_title!='' AND chapter_title NOT GLOB '第 [0-9]* 段' LIMIT 1",
+                "SELECT 1 FROM chunks WHERE book_id=? AND status!='skipped' AND chapter_title!='' AND chapter_title NOT GLOB '第 [0-9]* 段' LIMIT 1",
                 (book_id,),
             ).fetchone():
                 return "章"
         return "段"
+
+    def resolve_book_style(self, book_id):
+        """返回生效的阅读风格（literature / history / technical）。"""
+        book = self.get_book(book_id)
+        if not book:
+            return "literature"
+        style = str(book.get("reading_style") or "auto").strip()
+        if style in ("literature", "history", "technical"):
+            return style
+        with self._lock:
+            fmt_row = self._db.execute(
+                "SELECT COALESCE((SELECT format FROM ebook_sources WHERE book_id=?), "
+                "CASE WHEN EXISTS(SELECT 1 FROM page_images WHERE book_id=?) THEN 'pdf' ELSE '' END)",
+                (book_id, book_id),
+            ).fetchone()
+            chunk_row = self._db.execute(
+                "SELECT text FROM chunks WHERE book_id=? AND status!='skipped' ORDER BY idx LIMIT 1",
+                (book_id,),
+            ).fetchone()
+        return infer_reading_style(
+            book.get("title", ""),
+            fmt_row[0] if fmt_row else "",
+            chunk_row["text"] if chunk_row else "",
+        )
+
+    def set_reading_style(self, book_id, style):
+        style = str(style or "auto").strip()
+        if style not in VALID_STYLES:
+            raise ValueError("不支持的阅读风格")
+        with self._lock, self._db:
+            self._db.execute("UPDATE books SET reading_style=?, updated_at=? WHERE book_id=?",
+                             (style, _now(), book_id))
+        return style, self.resolve_book_style(book_id)
+
+    def set_co_read(self, book_id, enabled, chapter=None):
+        book = self.get_book(book_id)
+        if not book:
+            raise ValueError("书不存在")
+        en = 1 if enabled else 0
+        ch = int(book.get("co_read_chapter") or 0) if chapter is None else max(0, int(chapter))
+        with self._lock, self._db:
+            self._db.execute(
+                "UPDATE books SET co_read_enabled=?, co_read_chapter=?, updated_at=? WHERE book_id=?",
+                (en, ch, _now(), book_id),
+            )
+        return bool(en), ch
+
+    def get_overview(self, book_id):
+        book = self.get_book(book_id)
+        if not book:
+            return None
+        return {
+            "overview": str(book.get("overview") or ""),
+            "characters": _parse_json_list(book.get("characters_json")),
+            "quotes": _parse_json_list(book.get("quotes_json")),
+            "updated_at": book.get("overview_updated_at"),
+        }
+
+    def set_overview(self, book_id, overview, characters=None, quotes=None):
+        clean_chars = []
+        for item in (characters or []):
+            if isinstance(item, dict) and str(item.get("name") or "").strip():
+                clean_chars.append({
+                    "name": str(item.get("name")).strip()[:30],
+                    "desc": str(item.get("desc") or "").strip()[:120],
+                })
+        clean_quotes = [str(q).strip()[:200] for q in (quotes or []) if str(q).strip()][:8]
+        now = _now()
+        with self._lock, self._db:
+            self._db.execute(
+                "UPDATE books SET overview=?, characters_json=?, quotes_json=?, overview_updated_at=?, updated_at=? WHERE book_id=?",
+                (str(overview or "").strip()[:2400],
+                 json.dumps(clean_chars, ensure_ascii=False),
+                 json.dumps(clean_quotes, ensure_ascii=False),
+                 now, now, book_id),
+            )
+        return self.get_overview(book_id)
+
+    def get_schedule(self, book_id):
+        book = self.get_book(book_id)
+        return normalize_schedule(book.get("schedule_json") if book else None)
+
+    def set_schedule(self, book_id, patch):
+        current = self.get_schedule(book_id)
+        if isinstance(patch, dict):
+            current.update(patch)
+        normalized = normalize_schedule(current)
+        with self._lock, self._db:
+            self._db.execute(
+                "UPDATE books SET schedule_json=?, updated_at=? WHERE book_id=?",
+                (json.dumps(normalized, ensure_ascii=False), _now(), book_id),
+            )
+        return normalized
+
+    # ---------- 共读批注 ----------
+    def add_shared_note(self, book_id, content, chunk_idx=-1, source="chat"):
+        text = str(content or "").strip()
+        if not text:
+            raise ValueError("批注内容不能为空")
+        if not self.get_book(book_id):
+            raise ValueError("书不存在")
+        note_id = "note_" + uuid.uuid4().hex[:12]
+        idx = -1 if chunk_idx is None else int(chunk_idx)
+        now = _now()
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO shared_notes(note_id,book_id,chunk_idx,content,source,created_at) VALUES(?,?,?,?,?,?)",
+                (note_id, book_id, idx, text[:1200], str(source or "chat")[:20], now),
+            )
+        return {"note_id": note_id, "book_id": book_id, "chunk_idx": idx,
+                "content": text[:1200], "source": str(source or "chat")[:20], "created_at": now}
+
+    def list_shared_notes(self, book_id, chunk_idx=None, max_idx=None):
+        sql = "SELECT note_id,book_id,chunk_idx,content,source,created_at FROM shared_notes WHERE book_id=?"
+        args = [book_id]
+        if chunk_idx is not None:
+            sql += " AND chunk_idx=?"
+            args.append(int(chunk_idx))
+        if max_idx is not None:
+            # -1 为全书批注：仅当进度 > 0 时允许，否则连全书批注也防剧透；章节批注必须 <= max_idx
+            if max_idx < 0:
+                return []
+            sql += " AND (chunk_idx=-1 OR chunk_idx<=?)"
+            args.append(int(max_idx))
+        sql += " ORDER BY created_at DESC"
+        with self._lock:
+            rows = self._db.execute(sql, args).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_shared_note(self, note_id):
+        with self._lock, self._db:
+            n = self._db.execute("DELETE FROM shared_notes WHERE note_id=?", (str(note_id),)).rowcount
+        return n > 0
+
+    # ---------- 防剧透进度映射 ----------
+    def spoiler_max_idx(self, book_id):
+        """若书开启共读防剧透，返回允许模型/回忆看到的最高 chunk idx；未开启返回 None；0 进度返回 -1。"""
+        book = self.get_book(book_id)
+        if not book or not book.get("co_read_enabled"):
+            return None
+        ch = int(book.get("co_read_chapter") or 0)
+        if ch <= 0:
+            return -1
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT idx, status FROM chunks WHERE book_id=? ORDER BY idx", (book_id,)
+            ).fetchall()
+        if not rows:
+            return -1
+        ranges = self.chapter_ranges(book_id)
+        numbered = [(idx, span) for idx, span in ranges.items() if span and span[0] > 0]
+        if numbered:
+            # 允许所有结束章号 <= ch 的块，绝不放行包含第 ch+1 章的块
+            allowed = [idx for idx, span in numbered if span[1] <= ch]
+            if allowed:
+                return max(allowed)
+        # 无明确数字章号时，按非跳过可读顺序取前 ch 块
+        readable = [r["idx"] for r in rows if r["status"] != "skipped"]
+        if not readable:
+            return -1
+        pick = min(ch, len(readable)) - 1
+        return readable[pick]
+
+    def spoiler_limits_map(self, book_ids=None):
+        """返回 {book_id: max_idx}，只包含开启了共读防剧透的书。"""
+        limits = {}
+        books = self.list_books() if book_ids is None else [self.get_book(bid) for bid in book_ids]
+        for book in books:
+            if not book:
+                continue
+            lim = self.spoiler_max_idx(book["book_id"])
+            if lim is not None:
+                limits[book["book_id"]] = lim
+        return limits
+
+    def is_user_finished_book(self, book_id):
+        """判断是否未开防剧透，或用户共读进度已覆盖全书最后一章（用于决定能否展示全书总评）。"""
+        lim = self.spoiler_max_idx(book_id)
+        if lim is None:
+            return True
+        if lim < 0:
+            return False
+        with self._lock:
+            row = self._db.execute(
+                "SELECT MAX(idx) FROM chunks WHERE book_id=? AND status!='skipped'", (book_id,)
+            ).fetchone()
+        max_readable = row[0] if row and row[0] is not None else -1
+        return max_readable >= 0 and lim >= max_readable
+
+    # ---------- 杂页管理 ----------
+    def set_chunk_skipped(self, book_id, idx, skipped=True):
+        with self._lock, self._db:
+            row = self._db.execute(
+                "SELECT summary, status FROM chunks WHERE book_id=? AND idx=?", (book_id, int(idx))
+            ).fetchone()
+            if not row:
+                raise ValueError("章节不存在")
+            if skipped:
+                new_status = "skipped"
+            else:
+                new_status = "done" if str(row["summary"] or "").strip() else "pending"
+            self._db.execute(
+                "UPDATE chunks SET status=?, error='' WHERE book_id=? AND idx=?",
+                (new_status, book_id, int(idx)),
+            )
+        self.refresh_status(book_id, reopen_if_pending=True)
+        return new_status
+
+    def count_junk_candidates(self, book_id):
+        with self._lock:
+            if self._db.execute("SELECT 1 FROM page_images WHERE book_id=? LIMIT 1", (book_id,)).fetchone():
+                return 0
+            rows = self._db.execute(
+                "SELECT idx, chapter_title, text, status FROM chunks WHERE book_id=? ORDER BY idx", (book_id,)
+            ).fetchall()
+        total = len(rows)
+        return sum(
+            1 for r in rows
+            if r["status"] != "skipped" and is_junk_section(r["chapter_title"], r["text"], r["idx"], total)
+        )
+
+    def auto_skip_junk_chunks(self, book_id, include_done=True):
+        with self._lock:
+            if self._db.execute("SELECT 1 FROM page_images WHERE book_id=? LIMIT 1", (book_id,)).fetchone():
+                return 0
+            rows = self._db.execute(
+                "SELECT idx, chapter_title, text, status FROM chunks WHERE book_id=? ORDER BY idx", (book_id,)
+            ).fetchall()
+        total = len(rows)
+        targets = []
+        for r in rows:
+            if r["status"] == "skipped":
+                continue
+            if not include_done and r["status"] == "done":
+                continue
+            if is_junk_section(r["chapter_title"], r["text"], r["idx"], total):
+                targets.append(r["idx"])
+        # 绝不跳过全书所有块
+        readable_left = sum(1 for r in rows if r["status"] != "skipped" and r["idx"] not in targets)
+        if not targets or readable_left <= 0:
+            return 0
+        with self._lock, self._db:
+            self._db.executemany(
+                "UPDATE chunks SET status='skipped', error='' WHERE book_id=? AND idx=?",
+                [(book_id, i) for i in targets],
+            )
+            self._db.execute("UPDATE books SET updated_at=? WHERE book_id=?", (_now(), book_id))
+        self.refresh_status(book_id, reopen_if_pending=True)
+        return len(targets)
+
+    # ---------- 回忆 ----------
+    def recalled_detailed(self, message, recent_book_id="", max_notes=2, max_shared=1, max_total_chars=400):
+        from .recall import rank_notes_detailed
+        books = self.list_books()
+        if not books:
+            return {"notes": [], "shared_notes": [], "mentioned_books": [], "active_book_id": ""}
+        limits = self.spoiler_limits_map([b["book_id"] for b in books])
+        with self._lock:
+            raw_rows = self._db.execute(
+                """SELECT b.book_id, b.title, c.idx, c.chapter_title, c.summary, p.page
+                   FROM chunks c
+                   JOIN books b USING(book_id)
+                   LEFT JOIN page_images p USING(book_id,idx)
+                   WHERE b.archived=0 AND c.status='done' AND c.summary!=''"""
+            ).fetchall()
+            raw_shared = self._db.execute(
+                """SELECT n.note_id, n.book_id, b.title, n.chunk_idx, n.content, n.source
+                   FROM shared_notes n
+                   JOIN books b USING(book_id)
+                   WHERE b.archived=0
+                   ORDER BY n.created_at DESC"""
+            ).fetchall()
+
+        filtered_rows = []
+        for row in raw_rows:
+            bid = row["book_id"]
+            if bid in limits and row["idx"] > limits[bid]:
+                continue
+            filtered_rows.append(dict(row))
+
+        filtered_shared = []
+        for row in raw_shared:
+            bid = row["book_id"]
+            if bid in limits:
+                if limits[bid] < 0:
+                    continue
+                if row["chunk_idx"] >= 0 and row["chunk_idx"] > limits[bid]:
+                    continue
+            filtered_shared.append(dict(row))
+
+        return rank_notes_detailed(
+            message,
+            filtered_rows,
+            books=books,
+            recent_book_id=recent_book_id,
+            shared_notes=filtered_shared,
+            max_notes=max_notes,
+            max_shared=max_shared,
+            max_total_chars=max_total_chars,
+        )
+
+    def recalled(self, message):
+        """向后兼容旧接口：返回命中的笔记行列表。"""
+        return self.recalled_detailed(message).get("notes", [])
 
     def list_books(self, include_archived=False):
         where = "" if include_archived else " WHERE b.archived=0"
@@ -384,16 +915,35 @@ class Store:
                 "SELECT b.*, COALESCE((SELECT format FROM ebook_sources s WHERE s.book_id=b.book_id), "
                 "CASE WHEN EXISTS(SELECT 1 FROM page_images p WHERE p.book_id=b.book_id) THEN 'pdf' ELSE '' END) AS source_format, "
                 "CASE WHEN EXISTS(SELECT 1 FROM page_images p WHERE p.book_id=b.book_id) THEN '页' "
-                "WHEN EXISTS(SELECT 1 FROM chunks c WHERE c.book_id=b.book_id AND c.chapter_title!='' AND c.chapter_title NOT GLOB '第 [0-9]* 段') THEN '章' "
+                "WHEN EXISTS(SELECT 1 FROM chunks c WHERE c.book_id=b.book_id AND c.status!='skipped' AND c.chapter_title!='' AND c.chapter_title NOT GLOB '第 [0-9]* 段') THEN '章' "
                 "ELSE '段' END AS unit, "
                 "(SELECT COALESCE(SUM(c.[end]-c.start),0) FROM chunks c WHERE c.book_id=b.book_id AND c.status='done') AS done_chars,"
+                "(SELECT COALESCE(SUM(c.[end]-c.start),0) FROM chunks c WHERE c.book_id=b.book_id AND c.status!='skipped') AS readable_chars,"
                 "(SELECT COUNT(*) FROM chunks c WHERE c.book_id=b.book_id AND c.status='done') AS done_count,"
-                "(SELECT COUNT(*) FROM chunks c WHERE c.book_id=b.book_id AND c.status='failed') AS failed_count"
+                "(SELECT COUNT(*) FROM chunks c WHERE c.book_id=b.book_id AND c.status!='skipped') AS readable_count,"
+                "(SELECT COUNT(*) FROM chunks c WHERE c.book_id=b.book_id AND c.status='skipped') AS skipped_count,"
+                "(SELECT COUNT(*) FROM chunks c WHERE c.book_id=b.book_id AND c.status='failed') AS failed_count,"
+                "(SELECT COUNT(*) FROM shared_notes n WHERE n.book_id=b.book_id) AS shared_note_count"
                 " FROM books b" + where + " ORDER BY b.created_at DESC").fetchall()
-        return [dict(r) for r in rows]
+        result = []
+        for r in rows:
+            item = dict(r)
+            item["has_overview"] = bool(str(item.get("overview") or "").strip())
+            item["characters"] = _parse_json_list(item.get("characters_json"))
+            item["quotes"] = _parse_json_list(item.get("quotes_json"))
+            item["schedule"] = normalize_schedule(item.get("schedule_json"))
+            raw_style = str(item.get("reading_style") or "auto").strip()
+            item["reading_style"] = raw_style if raw_style in VALID_STYLES else "auto"
+            item["resolved_style"] = (
+                raw_style if raw_style in ("literature", "history", "technical")
+                else infer_reading_style(item.get("title", ""), item.get("source_format", ""))
+            )
+            item["co_read_enabled"] = bool(item.get("co_read_enabled"))
+            item["co_read_chapter"] = int(item.get("co_read_chapter") or 0)
+            result.append(item)
+        return result
 
     def set_archived(self, book_id, archived=True):
-        """归档/解除归档。归档的书不参与任何对模型可见的调用。"""
         with self._lock:
             self._db.execute("UPDATE books SET archived=?, updated_at=? WHERE book_id=?",
                              (1 if archived else 0, _now(), book_id))
@@ -402,7 +952,6 @@ class Store:
         return bool(book and book.get("archived"))
 
     def find_books(self, keyword):
-        """按书名/系列名找书，返回匹配到的书列表（同系列的多卷一起来的）。"""
         name = str(keyword or "").strip()
         if not name:
             return []
@@ -421,13 +970,6 @@ class Store:
         return matched
 
     def find_similar(self, title, cutoff=0.6):
-        """找同名/近名的书，用于加书时提醒。返回 [{...book, reason, ratio}]。
-
-        reason:
-          - 同名    归一化后完全一样 → 拒绝
-          - 同系列  只差「第N卷/上中下册」→ 同一本书分卷，正常情况，不提醒
-          - 包含 / 相似 → 提醒改名
-        """
         target = normalize_title(title)
         if not target:
             return []
@@ -457,7 +999,6 @@ class Store:
 
     # ---------- 章节 ----------
     def chapters(self, book_id):
-        """返回 (每块覆盖的章节 {idx: [章节名...]}, 全书章节名列表)。按 updated_at 缓存。"""
         book = self.get_book(book_id) or {}
         stamp = book.get("updated_at")
         cached = self._chapter_cache.get(book_id)
@@ -465,9 +1006,11 @@ class Store:
             return cached[1], cached[2]
         with self._lock:
             rows = self._db.execute(
-                "SELECT idx,text,chapter_title FROM chunks WHERE book_id=? ORDER BY idx", (book_id,)).fetchall()
+                "SELECT idx,text,chapter_title,status FROM chunks WHERE book_id=? ORDER BY idx", (book_id,)).fetchall()
         per_chunk, titles, seen = {}, [], set()
         for row in rows:
+            if row["status"] == "skipped":
+                continue
             if row["chapter_title"]:
                 per_chunk[row["idx"]] = [row["chapter_title"]]
                 titles.append(row["chapter_title"])
@@ -486,15 +1029,10 @@ class Store:
         return per_chunk, titles
 
     def chapter_ranges(self, book_id):
-        """{块 idx: (起始章号, 结束章号)}。
-
-        落在某一章中间、自己那块没有章节标题的，按「上一章」继承，
-        否则这类块既过滤不掉、也标不出「还没读到」。
-        """
         per_chunk, _titles = self.chapters(book_id)
         with self._lock:
             idxs = [row[0] for row in self._db.execute(
-                "SELECT idx FROM chunks WHERE book_id=? ORDER BY idx", (book_id,)).fetchall()]
+                "SELECT idx FROM chunks WHERE book_id=? AND status!='skipped' ORDER BY idx", (book_id,)).fetchall()]
         out = {}
         last = None
         for idx in idxs:
@@ -503,8 +1041,7 @@ class Store:
                 out[idx] = (min(numbers), max(numbers))
                 last = max(numbers)
             elif last is not None:
-                out[idx] = (last, last)      # 章中间的无标题块 → 归到上一章
-        # 开头那段还没有任何标题的块，退到后面第一个已知章号
+                out[idx] = (last, last)
         first = None
         for idx in idxs:
             if idx in out:
@@ -515,7 +1052,6 @@ class Store:
         return out
 
     def reading_position(self, book_id):
-        """读到哪儿了：返回 (最后读完那块覆盖的最后一章, 全书章节数)。认不出章节就返回 (None, 0)。"""
         try:
             per_chunk, titles = self.chapters(book_id)
         except Exception:  # noqa: BLE001
@@ -542,17 +1078,32 @@ class Store:
 
     def delete_book(self, book_id):
         with self._lock:
+            self._db.execute("DELETE FROM shared_notes WHERE book_id=?", (book_id,))
             self._db.execute("DELETE FROM ebook_sources WHERE book_id=?", (book_id,))
             self._db.execute("DELETE FROM page_images WHERE book_id=?", (book_id,))
             self._db.execute("DELETE FROM chunks WHERE book_id=?", (book_id,))
             self._db.execute("DELETE FROM books WHERE book_id=?", (book_id,))
             self._db.commit()
 
-    def refresh_status(self, book_id):
+    def refresh_status(self, book_id, reopen_if_pending=False):
         with self._lock, self._db:
-            remaining = self._db.execute("SELECT COUNT(*) FROM chunks WHERE book_id=? AND status!='done'", (book_id,)).fetchone()[0]
-            if not remaining:
+            remaining = self._db.execute(
+                "SELECT COUNT(*) FROM chunks WHERE book_id=? AND status NOT IN ('done','skipped')",
+                (book_id,),
+            ).fetchone()[0]
+            readable = self._db.execute(
+                "SELECT COUNT(*) FROM chunks WHERE book_id=? AND status!='skipped'",
+                (book_id,),
+            ).fetchone()[0]
+            if readable > 0 and not remaining:
                 self.set_book_status(book_id, "done")
+            elif reopen_if_pending and remaining > 0:
+                book = self.get_book(book_id)
+                if book and book.get("status") == "done":
+                    done = self._db.execute(
+                        "SELECT COUNT(*) FROM chunks WHERE book_id=? AND status='done'", (book_id,)
+                    ).fetchone()[0]
+                    self.set_book_status(book_id, "paused" if done > 0 else "pending")
 
     def set_book_status(self, book_id, status):
         with self._lock:
@@ -574,10 +1125,31 @@ class Store:
                                    (book_id, idx)).fetchone()
         return row["text"] if row else ""
 
+    def previous_done_summary(self, book_id, idx, max_chars=220):
+        """取当前块之前最近一块已读笔记，供连贯阅读带前情用。"""
+        with self._lock:
+            row = self._db.execute(
+                "SELECT idx, chapter_title, summary FROM chunks "
+                "WHERE book_id=? AND idx<? AND status='done' AND summary!='' ORDER BY idx DESC LIMIT 1",
+                (book_id, int(idx)),
+            ).fetchone()
+        if not row:
+            return "", ""
+        summary = re.sub(r"\s+", " ", str(row["summary"] or "")).strip()
+        if len(summary) > max_chars:
+            cut = summary[:max_chars]
+            for sep in ("。", "！", "？", "；"):
+                pos = cut.rfind(sep)
+                if pos >= max_chars // 2:
+                    cut = cut[:pos + 1]
+                    break
+            summary = cut
+        return str(row["chapter_title"] or f"第 {row['idx'] + 1} 段"), summary
+
     def next_pending(self, book_id):
         with self._lock:
             row = self._db.execute(
-                "SELECT idx,text FROM chunks WHERE book_id=? AND status='pending' ORDER BY idx LIMIT 1",
+                "SELECT idx,text,chapter_title FROM chunks WHERE book_id=? AND status='pending' ORDER BY idx LIMIT 1",
                 (book_id,)).fetchone()
         return dict(row) if row else None
 
@@ -614,7 +1186,6 @@ class Store:
         return n
 
     def reset_done(self, book_id, until_idx=None):
-        """把已读完的块退回 pending，用于换提示词后重写技术笔记。until_idx 为闭区间上限。"""
         sql = ("UPDATE chunks SET status='pending',summary='',error='' "
                "WHERE book_id=? AND status='done'")
         args = [book_id]
@@ -630,8 +1201,8 @@ class Store:
 
     # ---------- 检索 ----------
     def _chunk_rows(self, book_id=None):
-        sql = ("SELECT c.book_id,c.idx,c.start,c.\"end\",c.text,b.title FROM chunks c"
-               " JOIN books b ON b.book_id=c.book_id WHERE b.archived=0")
+        sql = ("SELECT c.book_id,c.idx,c.start,c.\"end\",c.text,c.chapter_title,b.title FROM chunks c"
+               " JOIN books b ON b.book_id=c.book_id WHERE b.archived=0 AND c.status!='skipped'")
         args = []
         if book_id:
             sql += " AND c.book_id=?"
@@ -639,89 +1210,295 @@ class Store:
         with self._lock:
             return self._db.execute(sql, args).fetchall()
 
-    def search(self, query, book_id=None, limit=8, snippet=400):
-        """带权重的关键词检索，返回 [{book_id,title,idx,score,coverage,snippet,start,end}]。
+    def search_with_meta(self, query, book_id=None, limit=8, snippet=400, max_idx_by_book=None):
+        """带权重原文检索，支持防剧透物理拦截并返回被隐藏条数。"""
+        terms = keyword_terms(query)
+        if not terms:
+            return [], 0
+        all_rows = self._chunk_rows(book_id)
+        if not all_rows:
+            return [], 0
+        limits = max_idx_by_book or {}
+        rows = []
+        blocked_rows = []
+        for row in all_rows:
+            bid = row["book_id"]
+            if bid in limits and row["idx"] > limits[bid]:
+                blocked_rows.append(row)
+            else:
+                rows.append(row)
 
-        和旧版的区别：
-        - 用文档频率做 idf，「她」「同学」这种满篇都是的词自动降权
-        - **先算 df 再截断**：长问句不会因为前面的 4-gram 占满名额而丢掉后面真正命中的短词
-        - 片段取命中密度最高的一段，并让窗口居中，不再把刚选中的密集区切掉半个
-        - 一个词都命中不到就返回空，交给上层给出目录提示，不硬凑
-        """
+        def _rank(subset):
+            if not subset:
+                return []
+            total = len(subset)
+            lowers = [row["text"].lower() for row in subset]
+            title_lowers = [str(row["chapter_title"] or "").lower() for row in subset]
+
+            weighted = []
+            for term, base in terms:
+                df = 0
+                for low, tlow in zip(lowers, title_lowers):
+                    if term in low or (tlow and term in tlow):
+                        df += 1
+                if df == 0:
+                    continue
+                idf = math.log((total + 1.0) / (df + 0.5)) + 1.0
+                if total > 2 and df >= total * 0.6:
+                    idf *= 0.15
+                weighted.append((term, base * idf))
+            if not weighted:
+                return []
+            total_terms = len(weighted)
+            weights = sorted(weighted, key=lambda item: -item[1])[:40]
+
+            hits = []
+            for row, low, tlow in zip(subset, lowers, title_lowers):
+                points = []
+                score = 0.0
+                matched = 0
+                for term, weight in weights:
+                    in_body = low.find(term)
+                    in_title = bool(tlow and term in tlow)
+                    if in_body < 0 and not in_title:
+                        continue
+                    matched += 1
+                    if in_title:
+                        score += weight * 2.2
+                    if in_body >= 0:
+                        count = low.count(term)
+                        score += weight * min(count, 25)
+                        pos = in_body
+                        for _ in range(min(count, 40)):
+                            points.append((pos, weight))
+                            pos = low.find(term, pos + 1)
+                            if pos < 0:
+                                break
+                if score <= 0:
+                    continue
+                text = row["text"]
+                span = max(120, snippet)
+                if points:
+                    anchor = _densest_anchor(points, span)
+                    half = max(60, snippet // 2)
+                    center = anchor + span // 2
+                    lo = max(0, min(center - half, max(0, len(text) - snippet)))
+                else:
+                    lo = 0
+                hi = min(len(text), lo + max(snippet, 2 * max(60, snippet // 2)))
+                hits.append({
+                    "book_id": row["book_id"], "title": row["title"], "idx": row["idx"],
+                    "score": round(score, 2),
+                    "coverage": round(matched / total_terms, 2),
+                    "start": row["start"] + lo, "end": row["start"] + hi,
+                    "snippet": text[lo:hi],
+                })
+            hits.sort(key=lambda item: (-item["score"], -item["coverage"]))
+            return hits[:limit]
+
+        hits = _rank(rows)
+        blocked_count = 0
+        if not hits and blocked_rows:
+            # 仅统计是否被防剧透藏住，绝不泄露任何正文
+            q_terms = [t for t, _ in terms[:12]]
+            for row in blocked_rows:
+                low = row["text"].lower()
+                if any(t in low for t in q_terms):
+                    blocked_count += 1
+        return hits, blocked_count
+
+    def search(self, query, book_id=None, limit=8, snippet=400, max_idx_by_book=None):
+        hits, _blocked = self.search_with_meta(
+            query, book_id=book_id, limit=limit, snippet=snippet, max_idx_by_book=max_idx_by_book
+        )
+        return hits
+
+    def search_notes(self, query, book_id=None, limit=5, max_idx_by_book=None):
+        """检索机器人已写好的读书笔记和共读批注（严格遵守防剧透上限）。"""
         terms = keyword_terms(query)
         if not terms:
             return []
-        rows = self._chunk_rows(book_id)
-        if not rows:
-            return []
-        total = len(rows)
-        lowers = [row["text"].lower() for row in rows]
+        limits = max_idx_by_book or {}
+        sql = (
+            "SELECT c.book_id, b.title, c.idx, c.chapter_title, c.summary, p.page "
+            "FROM chunks c JOIN books b ON b.book_id=c.book_id "
+            "LEFT JOIN page_images p USING(book_id,idx) "
+            "WHERE b.archived=0 AND c.status='done' AND c.summary!=''"
+        )
+        args = []
+        if book_id:
+            sql += " AND c.book_id=?"
+            args.append(book_id)
+        with self._lock:
+            rows = self._db.execute(sql, args).fetchall()
+            nsql = (
+                "SELECT n.note_id, n.book_id, b.title, n.chunk_idx, n.content, n.source "
+                "FROM shared_notes n JOIN books b ON b.book_id=n.book_id WHERE b.archived=0"
+            )
+            nargs = []
+            if book_id:
+                nsql += " AND n.book_id=?"
+                nargs.append(book_id)
+            note_rows = self._db.execute(nsql, nargs).fetchall()
 
+        docs = []
+        for r in rows:
+            bid = r["book_id"]
+            if bid in limits and r["idx"] > limits[bid]:
+                continue
+            docs.append({
+                "kind": "summary",
+                "book_id": bid,
+                "title": r["title"],
+                "idx": r["idx"],
+                "chapter": r["chapter_title"] or (f"PDF 第 {r['page']} 页" if r["page"] else f"第 {r['idx'] + 1} 段"),
+                "text": r["summary"],
+            })
+        for r in note_rows:
+            bid = r["book_id"]
+            if bid in limits:
+                if limits[bid] < 0:
+                    continue
+                if r["chunk_idx"] >= 0 and r["chunk_idx"] > limits[bid]:
+                    continue
+            docs.append({
+                "kind": "shared",
+                "book_id": bid,
+                "title": r["title"],
+                "idx": r["chunk_idx"],
+                "chapter": f"第 {r['chunk_idx'] + 1} 章批注" if r["chunk_idx"] >= 0 else "全书共读批注",
+                "text": r["content"],
+            })
+        if not docs:
+            return []
+        total = len(docs)
+        lowers = [(d["chapter"] + "\n" + d["text"]).lower() for d in docs]
         weighted = []
         for term, base in terms:
-            df = 0
-            for low in lowers:
-                if term in low:
-                    df += 1
+            df = sum(1 for low in lowers if term in low)
             if df == 0:
                 continue
             idf = math.log((total + 1.0) / (df + 0.5)) + 1.0
-            if total > 2 and df >= total * 0.6:
-                idf *= 0.15  # 出现在六成以上块里，几乎没有区分度
+            if total > 3 and df >= total * 0.5:
+                idf *= 0.2
             weighted.append((term, base * idf))
         if not weighted:
             return []
-        total_terms = len(weighted)          # coverage 的分母：真正存在的候选词
-        weights = sorted(weighted, key=lambda item: -item[1])[:40]
-
-        hits = []
-        for row, low in zip(rows, lowers):
-            points = []
+        weighted.sort(key=lambda item: -item[1])
+        top_w = weighted[:30]
+        scored = []
+        for doc, low in zip(docs, lowers):
             score = 0.0
-            matched = 0
-            for term, weight in weights:
-                first = low.find(term)
-                if first < 0:
-                    continue
-                matched += 1
-                count = low.count(term)
-                score += weight * count
-                pos = first
-                for _ in range(min(count, 40)):
-                    points.append((pos, weight))
-                    pos = low.find(term, pos + 1)
-                    if pos < 0:
-                        break
-            if score <= 0 or not points:
-                continue
-            text = row["text"]
-            span = max(120, snippet)
-            anchor = _densest_anchor(points, span)
-            half = max(60, snippet // 2)
-            center = anchor + span // 2      # 密集区居中，别把右半边切掉
-            lo = max(0, min(center - half, max(0, len(text) - snippet)))
-            hi = min(len(text), lo + max(snippet, 2 * half))
-            hits.append({
-                "book_id": row["book_id"], "title": row["title"], "idx": row["idx"],
-                "score": round(score, 2),
-                "coverage": round(matched / total_terms, 2),
-                "start": row["start"] + lo, "end": row["start"] + hi,
-                "snippet": text[lo:hi],
-            })
-        hits.sort(key=lambda item: (-item["score"], -item["coverage"]))
-        return hits[:limit]
+            for term, w in top_w:
+                if term in low:
+                    score += w * min(low.count(term), 6)
+            if score > 0:
+                scored.append((round(score, 2), doc))
+        scored.sort(key=lambda item: -item[0])
+        return [{**doc, "score": sc} for sc, doc in scored[:limit]]
 
-    def toc(self, book_id, head=50, limit=300):
-        """每块开头几十字，检索不到时当目录给模型看，让它换词再查。"""
+    def toc(self, book_id, head=50, limit=300, max_idx=None):
+        sql = "SELECT idx,chapter_title,text,status FROM chunks WHERE book_id=? AND status!='skipped'"
+        args = [book_id]
+        if max_idx is not None:
+            sql += " AND idx<=?"
+            args.append(int(max_idx))
+        sql += " ORDER BY idx LIMIT ?"
+        args.append(limit)
         with self._lock:
-            rows = self._db.execute(
-                "SELECT idx,text FROM chunks WHERE book_id=? ORDER BY idx LIMIT ?",
-                (book_id, limit)).fetchall()
+            rows = self._db.execute(sql, args).fetchall()
         out = []
         for row in rows:
             text = (row["text"] or "").strip().replace("\n", " ")
-            out.append({"idx": row["idx"], "head": text[:head]})
+            out.append({
+                "idx": row["idx"],
+                "title": row["chapter_title"] or "",
+                "status": row["status"],
+                "head": text[:head],
+            })
         return out
+
+    # ---------- 导出 Markdown 读书手账 ----------
+    def export_book_markdown(self, book_id):
+        book = self.get_book(book_id)
+        if not book:
+            raise ValueError("书不存在")
+        unit = self.book_unit(book_id)
+        style_map = {"literature": "文学/小说", "history": "历史/传记", "technical": "专业/教材"}
+        resolved_style = self.resolve_book_style(book_id)
+        chunks = self.list_chunks(book_id, limit=5000)
+        notes = self.list_shared_notes(book_id)
+        by_chunk = {}
+        whole_notes = []
+        for n in notes:
+            if n["chunk_idx"] < 0:
+                whole_notes.append(n)
+            else:
+                by_chunk.setdefault(n["chunk_idx"], []).append(n)
+
+        readable = [c for c in chunks if c["status"] != "skipped"]
+        done = [c for c in readable if c["status"] == "done"]
+        lines = [f"# 《{book['title']}》读书手账", ""]
+        meta = []
+        if book.get("author"):
+            meta.append(f"- **作者**：{book['author']}")
+        meta.append(f"- **阅读风格**：{style_map.get(resolved_style, resolved_style)}")
+        meta.append(f"- **阅读进度**：已读 {len(done)} / {len(readable)} {unit}")
+        meta.append(f"- **导出时间**：{time.strftime('%Y-%m-%d %H:%M')}")
+        lines.extend(meta)
+        lines.append("")
+
+        ov = self.get_overview(book_id) or {}
+        if ov.get("overview"):
+            lines.extend(["## 全书总评", "", ov["overview"], ""])
+        if ov.get("characters"):
+            lines.append("### 人物小档案")
+            lines.append("")
+            for ch in ov["characters"]:
+                desc = f"：{ch['desc']}" if ch.get("desc") else ""
+                lines.append(f"- **{ch['name']}**{desc}")
+            lines.append("")
+        if ov.get("quotes"):
+            lines.append("### 摘录金句")
+            lines.append("")
+            for q in ov["quotes"]:
+                lines.append(f"> {q}")
+                lines.append("")
+
+        if whole_notes:
+            lines.extend(["## 全书共读批注", ""])
+            for n in reversed(whole_notes):
+                stamp = time.strftime("%Y-%m-%d", time.localtime(n["created_at"])) if n.get("created_at") else ""
+                lines.append(f"- {n['content']}" + (f"（{stamp}）" if stamp else ""))
+            lines.append("")
+
+        lines.extend(["## 分章读书笔记", ""])
+        if not done:
+            lines.append("（本书还没有写完的读书笔记）")
+        else:
+            for c in done:
+                heading = (
+                    f"PDF 第 {c['page']} 页"
+                    if c.get("page")
+                    else (c.get("chapter_title") or f"第 {c['idx'] + 1} {unit}")
+                )
+                lines.append(f"### {heading}")
+                lines.append("")
+                for para in re.split(r"\r?\n+", str(c.get("summary") or "").strip()):
+                    para = para.strip()
+                    if para:
+                        lines.append(para)
+                        lines.append("")
+                c_notes = by_chunk.get(c["idx"]) or []
+                if c_notes:
+                    lines.append("**共读批注：**")
+                    lines.append("")
+                    for n in reversed(c_notes):
+                        lines.append(f"- {n['content']}")
+                    lines.append("")
+
+        safe_name = re.sub(r'[\\/:*?"<>|]+', "_", book["title"]).strip() or "book"
+        return f"《{safe_name}》读书手账.md", "\n".join(lines).strip() + "\n"
 
 
 CJK = re.compile(r"[\u4e00-\u9fff]")
@@ -737,22 +1514,19 @@ CN_DIGIT = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
 
 TITLE_NOISE = re.compile(r"[《》〈〉「」『』【】()（）\[\]{}<>\s·・,，.。:：;；!！?？\"'“”‘’—\-_/\\|+*#~]+")
 SERIES_TAIL = re.compile(r"(第[0-9一二三四五六七八九十百零两]{1,6}[卷册部集篇])$|[（(]?[上中下][册卷）)]?$")
-EDITION_TAIL = re.compile(r"(全本|全集|完整版|完结版|未删减|无删减|精校版|修订版|新版|旧版)$")
+EDITION_TAIL = re.compile(r"(全本|全集|完整版|完结版|未删减|无删减|精校版|修订版|增订版|典藏版|珍藏版|新版|旧版|第二版|第一版|第三版)$")
 
 
 def normalize_title(title):
-    """书名归一化：去掉书名号、括号、空白、标点和「全本/完结版」这类版本后缀。"""
     cleaned = TITLE_NOISE.sub("", str(title or "")).lower()
     return EDITION_TAIL.sub("", cleaned) or cleaned
 
 
 def series_key(title):
-    """去掉卷册标记后的系列名：《X 第一卷》《X 下册》都归到同一个系列。"""
     return SERIES_TAIL.sub("", normalize_title(title))
 
 
 def chapter_number(name):
-    """从「第12章 xxx」里取出 12；认不出返回 None。"""
     match = CHAPTER.search(str(name or ""))
     if not match:
         return None
@@ -760,7 +1534,6 @@ def chapter_number(name):
 
 
 def _cn_to_int(text):
-    """中文数字转整数，识别不了返回 None。"""
     if not text:
         return None
     if text.isdigit():
@@ -782,7 +1555,6 @@ def _cn_to_int(text):
 
 
 def _term_weight(term):
-    """词越长越具体，权重越高。"""
     size = len(term)
     if size <= 1:
         return 0.0
@@ -794,11 +1566,6 @@ def _term_weight(term):
 
 
 def keyword_terms(query, limit=120):
-    """返回 [(词, 权重)]。中文取整段 + 2/3/4 字滑窗，英文按词，章节号补阿拉伯数字变体。
-
-    注意：这里**不做紧截断**。词表越短越容易在长问句上漏掉真正命中的短词，所以只给一个
-    宽松上限（120），真正的取舍交给 search() 用 df 过滤后再排序。
-    """
     query = (query or "").strip()
     if not query:
         return []
@@ -814,7 +1581,6 @@ def keyword_terms(query, limit=120):
                 continue
             for i in range(0, len(run) - size + 1, step):
                 terms.append((run[i:i + size], weight))
-    # 章节号在整句上找：「第123章」中间夹阿拉伯数字，按 CJK 段切会切丢「章」
     for match in CHAPTER.finditer(query):
         value = _cn_to_int(match.group(1))
         if value:
@@ -822,19 +1588,17 @@ def keyword_terms(query, limit=120):
     seen, result = set(), []
     for term, weight in sorted(terms, key=lambda item: -item[1]):
         if len(term) < 2 or term in seen:
-            continue  # 单字词一律丢掉：「跑」「她」会命中半个书，排序全乱
+            continue
         seen.add(term)
         result.append((term, weight))
     return result[:limit] if limit else result
 
 
 def keywords(query):
-    """兼容旧调用：只要词。"""
     return [term for term, _weight in keyword_terms(query)]
 
 
 def _densest_anchor(points, span):
-    """在命中点里找权重和最大的一段 span，返回该段起点，用来截取片段。"""
     if not points:
         return 0
     if span <= 0:
@@ -853,7 +1617,6 @@ def _densest_anchor(points, span):
 
 
 def split_text(text, chunk_size=6000):
-    """按段落/句子边界切块，返回 [(start,end)]。"""
     text = text or ""
     if not text:
         return []
