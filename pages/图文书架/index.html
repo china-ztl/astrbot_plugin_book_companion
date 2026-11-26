@@ -419,27 +419,27 @@ html[data-theme="xuanzhi"] .tag.done{
   background:var(--surface);
   border:1px solid var(--line);
   border-radius:var(--radius-panel);
-  padding:22px 26px 28px;
+  padding:15px 20px 22px;
   min-height:360px;
   box-shadow:var(--shadow);
   transition:background-color .22s ease,border-color .22s ease;
 }
-@media(max-width:640px){.panel{padding:16px}}
+@media(max-width:640px){.panel{padding:14px}}
 .book-header{
-  padding-bottom:16px;
+  padding-bottom:11px;
   border-bottom:1px solid var(--line);
-  margin-bottom:16px;
+  margin-bottom:11px;
 }
 .book-title-row{
   display:flex;
   align-items:center;
-  gap:10px;
+  gap:9px;
   flex-wrap:wrap;
 }
 .panel h2{
   margin:0;
-  font:600 20px/1.35 var(--font-heading);
-  letter-spacing:.3px;
+  font:600 19px/1.3 var(--font-heading);
+  letter-spacing:.25px;
   color:var(--ink);
 }
 .fmt-badge{
@@ -453,36 +453,40 @@ html[data-theme="xuanzhi"] .tag.done{
   border:1px solid var(--line);
 }
 .book-sub{
-  margin-top:6px;
+  margin-top:4px;
   color:var(--muted);
-  font-size:12.5px;
+  font-size:12px;
   display:flex;
   align-items:center;
   gap:10px;
   flex-wrap:wrap;
 }
-.book-header .bar{margin-top:10px;height:5px}
+.book-header .bar{margin-top:8px;height:4px}
 
 /* 分组操作栏：左边阅读区 | 细竖线 | 右边低饱和度管理区 */
 .toolbar{
   display:flex;
   align-items:center;
-  gap:8px;
+  gap:7px;
   flex-wrap:wrap;
-  margin-top:14px;
+  margin-top:10px;
+}
+.toolbar button{
+  padding:4px 10px;
+  font-size:12.5px;
 }
 .toolbar-group{
   display:inline-flex;
   align-items:center;
-  gap:7px;
+  gap:6px;
   flex-wrap:wrap;
 }
-.toolbar-group.manage{gap:7px}
+.toolbar-group.manage{gap:6px}
 .toolbar-sep{
   width:1px;
-  height:20px;
+  height:18px;
   background:var(--line-strong);
-  margin:0 6px;
+  margin:0 4px;
   flex:none;
 }
 @media(max-width:640px){.toolbar-sep{display:none}}
@@ -492,9 +496,9 @@ html[data-theme="xuanzhi"] .tag.done{
   display:flex;
   align-items:center;
   gap:8px;
-  padding:4px 6px 4px 12px;
+  padding:3px 6px 3px 12px;
   border:1px solid var(--line);
-  border-radius:10px;
+  border-radius:9px;
   background:var(--surface-2);
   transition:border-color .16s ease,background-color .16s ease,box-shadow .16s ease;
 }
@@ -510,8 +514,8 @@ html[data-theme="xuanzhi"] .tag.done{
   border:none;
   background:transparent;
   color:var(--ink);
-  font:13.5px/1.5 var(--font-sans);
-  padding:5px 0;
+  font:13px/1.45 var(--font-sans);
+  padding:4px 0;
   outline:none;
 }
 #searchBox::placeholder{color:var(--muted)}
@@ -522,21 +526,21 @@ html[data-theme="xuanzhi"] .tag.done{
 .search-clear.show{display:inline-block}
 .search-clear:hover{background:var(--surface-2);color:var(--ink)}
 .search-go{
-  padding:5px 12px;
+  padding:4px 11px;
   font-size:12.5px;
   border-radius:7px;
 }
-#searchOut{margin-top:10px}
+#searchOut{margin-top:8px}
 .search-out-head{
   display:flex;align-items:center;justify-content:space-between;
-  font-size:12px;color:var(--muted);margin-bottom:8px;
+  font-size:12px;color:var(--muted);margin-bottom:6px;
 }
 .hit{
   background:var(--note-bg);
   border:1px solid var(--line);
-  border-radius:10px;
-  padding:11px 14px;
-  margin-bottom:8px;
+  border-radius:9px;
+  padding:9px 13px;
+  margin-bottom:7px;
 }
 .hit .src{
   color:var(--muted);
@@ -545,11 +549,11 @@ html[data-theme="xuanzhi"] .tag.done{
 }
 .hit .src strong{color:var(--ink);font-weight:600}
 .hit p{
-  margin:6px 0 0;
+  margin:4px 0 0;
   white-space:pre-wrap;
-  line-height:1.78;
+  line-height:1.62;
   color:var(--ink-soft);
-  font-size:13.5px;
+  font-size:13px;
 }
 mark.hl{
   background:var(--mark-bg);
@@ -558,9 +562,9 @@ mark.hl{
   border-radius:3px;
 }
 
-/* 读书笔记区：顶部状态 + 分页器 + 统一缩进段落 */
+/* 读书笔记区：顶部状态 + 分页器 + 紧凑首行缩进排版 */
 .chunks-bar{
-  margin:18px 0 12px;
+  margin:12px 0 8px;
   scroll-margin-top:72px;
   display:flex;
   align-items:center;
@@ -580,13 +584,13 @@ mark.hl{
   align-items:center;
   gap:6px;
   flex-wrap:wrap;
-  font-size:12.5px;
+  font-size:12px;
   color:var(--muted);
 }
 .pager button{
-  padding:4px 10px;
-  font-size:12.5px;
-  border-radius:7px;
+  padding:3px 9px;
+  font-size:12px;
+  border-radius:6px;
   background:var(--surface-2);
   border-color:var(--line);
   color:var(--ink-soft);
@@ -597,10 +601,10 @@ mark.hl{
   color:var(--accent);
 }
 .pager select{
-  font:12.5px/1.4 var(--font-sans);
-  padding:4px 8px;
+  font:12px/1.4 var(--font-sans);
+  padding:3px 7px;
   border:1px solid var(--line);
-  border-radius:7px;
+  border-radius:6px;
   background:var(--surface);
   color:var(--ink);
   cursor:pointer;
@@ -616,8 +620,8 @@ mark.hl{
   color:var(--muted);
 }
 .pager-bottom{
-  margin-top:16px;
-  padding-top:12px;
+  margin-top:12px;
+  padding-top:10px;
   border-top:1px solid var(--line);
   display:flex;
   align-items:center;
@@ -637,13 +641,13 @@ mark.hl{
   font-size:12px;
   color:var(--ink-soft);
 }
-.chunks-list{display:flex;flex-direction:column;gap:12px}
+.chunks-list{display:flex;flex-direction:column;gap:8px}
 .chunk{
   background:var(--note-bg);
   border:1px solid var(--line);
   border-left:3px solid var(--accent);
-  border-radius:10px;
-  padding:14px 18px;
+  border-radius:9px;
+  padding:10px 14px;
   transition:border-color .16s ease,background-color .16s ease;
 }
 .chunk.pending{
@@ -661,19 +665,19 @@ mark.hl{
   gap:10px;
 }
 .chunk .head-title{
-  font:600 13.5px/1.4 var(--font-heading);
+  font:600 13.5px/1.35 var(--font-heading);
   color:var(--ink);
   letter-spacing:.2px;
 }
 .chunk.pending .head-title{color:var(--muted);font-weight:500}
 .chunk .sum{
-  margin:9px 0 0;
+  margin:5px 0 0;
 }
 .chunk .sum-p{
-  margin:0 0 0.65em;
+  margin:0 0 0.2em;
   text-indent:2em;
-  line-height:1.85;
-  font-size:14.5px;
+  line-height:1.58;
+  font-size:13.5px;
   color:var(--ink-soft);
   text-align:justify;
   word-break:break-word;
@@ -681,10 +685,10 @@ mark.hl{
 .chunk .sum-p:last-child{margin-bottom:0}
 .chunk .sum-empty{
   margin:0;
-  line-height:1.75;
+  line-height:1.55;
   color:var(--muted);
   font-style:italic;
-  font-size:13px;
+  font-size:12.5px;
 }
 .chunk .err{
   color:var(--danger);
