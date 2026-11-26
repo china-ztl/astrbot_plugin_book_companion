@@ -818,12 +818,21 @@ class BookCompanionPlugin(Star):
             self._reloading.add(book_id)
             try:
                 source = None
+                text_source = None
+                fmt = str(data.get("format") or "").strip().lower()
                 if data.get("ebook"):
-                    source = (data.get("format"), base64.b64decode(data["ebook"], validate=True))
+                    source = (fmt, base64.b64decode(data["ebook"], validate=True))
+                elif data.get("text") is not None and str(data.get("text")).strip():
+                    text_source = (fmt or "txt", str(data.get("text")))
                 await self._stop_book(book_id)
-                count, pending = await asyncio.to_thread(self.store.reload_book, book_id, self.chunk_size, source)
-                return {"status": "ok", "message": f"重载完成，共 {count} 块"}
+                count, pending = await asyncio.to_thread(
+                    self.store.reload_book, book_id, self.chunk_size, source, text_source)
+                book = self.store.get_book(book_id) or {}
+                logger.info("[图文读书伴] 重载《%s》完成：共 %s 块，待读 %s 块（格式=%s）",
+                            book.get("title", book_id), count, pending, fmt or "书架已存内容")
+                return {"status": "ok", "message": f"重载完成，共 {count} 块（保留 {count - pending} 块已读）"}
             except Exception as error:
+                logger.warning("[图文读书伴] 重载失败 book=%s: %s", book_id, error)
                 return {"status": "error", "message": f"重载失败：{error}"}
             finally:
                 self._reloading.discard(book_id)

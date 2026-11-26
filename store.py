@@ -278,7 +278,7 @@ class Store:
                  for i, (page, _, image) in enumerate(pages)))
         return book_id
 
-    def reload_book(self, book_id, size, supplied=None):
+    def reload_book(self, book_id, size, supplied=None, text_source=None):
         from collections import defaultdict, deque
         with self._lock:
             saved = self._db.execute("SELECT format,content FROM ebook_sources WHERE book_id=?", (book_id,)).fetchone()
@@ -287,11 +287,19 @@ class Store:
         if not rows:
             raise ValueError("书籍不存在或没有正文")
         if pdf:
-            if supplied:
-                raise ValueError("这本 PDF 按原页保存，请取消所选电子书文件")
+            if supplied or text_source is not None:
+                raise ValueError("这本 PDF 按原页保存，请取消所选文件")
             return len(rows), 0
-        source = supplied or saved
-        if source:
+        clear_ebook_source = False
+        if text_source is not None:
+            fmt, raw_text = text_source
+            if fmt in ("md", "markdown"):
+                sections = markdown_sections(raw_text, size)
+            else:
+                sections = plain_sections(raw_text, size)
+            clear_ebook_source = True
+        elif supplied or saved:
+            source = supplied or saved
             from .ebooks import read_ebook
             sections = read_ebook(source[1], source[0], size)
         elif any(row["chapter_title"] and not PLAIN_SEGMENT_TITLE.fullmatch(row["chapter_title"]) for row in rows):
@@ -330,6 +338,8 @@ class Store:
             self._db.executemany('INSERT INTO chunks(book_id,idx,start,"end",text,chapter_title,status,summary,read_at) VALUES(?,?,?,?,?,?,?,?,?)', updated)
             if supplied:
                 self._db.execute("INSERT OR REPLACE INTO ebook_sources VALUES(?,?,?)", (book_id, *supplied))
+            elif clear_ebook_source:
+                self._db.execute("DELETE FROM ebook_sources WHERE book_id=?", (book_id,))
             self._db.execute("UPDATE books SET chunk_count=?,total_chars=?,status=?,updated_at=? WHERE book_id=?",
                              (len(updated), offset, "done" if kept == len(updated) else "paused", _now(), book_id))
             self._chapter_cache.pop(book_id, None)

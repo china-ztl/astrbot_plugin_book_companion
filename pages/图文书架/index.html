@@ -797,9 +797,9 @@ dialog::backdrop{
     <p>按当前规则重新划分正文。正文完全相同的块保留笔记和进度，改变的块需要重新阅读。正在阅读的书会先暂停。</p>
     <div id="reloadFileLabel">
       <div class="dropzone" id="reloadDropzone">
-        <input type="file" id="reloadFile" accept=".epub,.azw3,.mobi">
-        <div class="dz-title">可选：拖入或选择原电子书文件以恢复目录</div>
-        <div class="dz-sub">支持 EPUB / AZW3 / MOBI（不选则使用书架已存内容）</div>
+        <input type="file" id="reloadFile" accept=".epub,.azw3,.mobi,.md,.txt">
+        <div class="dz-title">可选：拖入或选择电子书 / 文本文件重新载入</div>
+        <div class="dz-sub">支持 EPUB / AZW3 / MOBI / Markdown / TXT（同格式覆盖或不选文件均可）</div>
       </div>
       <div class="file-chip" id="reloadFileChip" style="margin-top:8px">
         <span class="file-name" id="reloadFileName"></span>
@@ -1137,8 +1137,8 @@ function shelfSignature(view){
 function chunksSignature(data){
   const book = (data && data.book) || {};
   const list = ((data && data.chunks) || [])
-    .map(c => [c.idx, c.status, (c.summary || "").length, c.error || ""].join(",")).join("|");
-  return [book.book_id, book.status, book.archived, book.done_chars, book.total_chars, list].join("#");
+    .map(c => [c.idx, c.chapter_title || "", c.status, (c.summary || "").length, c.error || ""].join(",")).join("|");
+  return [book.book_id, book.status, book.archived, book.source_format || "", book.done_chars, book.total_chars, list].join("#");
 }
 
 function renderShelf(state){
@@ -1549,14 +1549,14 @@ function updateReloadFormatHint(){
   const file = selectedReloadFile || document.getElementById("reloadFile").files[0];
   const previous = (reloadDlg.dataset.previousFormat || "").toUpperCase();
   const selected = file ? file.name.split(".").pop().toUpperCase() : "";
-  let message = "将使用书架已保存的内容重载。";
+  let message = "不选文件将直接使用书架已保存的内容按最新规则重载。";
   if (previous === "PDF") message = "这本 PDF 已按原页保存，重载会沿用原页。";
-  else if (selected && selected === previous) message = "本次和上次都是 " + previous + " 格式。仍要使用所选文件，请点击「确认重载」。";
-  else if (selected && !previous) message = "上次导入时未记录格式，无法比较。本次选择的是 " + selected + "。";
-  else if (selected) message = "上次格式为 " + previous + "，本次选择的是 " + selected + "。";
+  else if (selected && selected === previous) message = "已选择新的 " + selected + " 文件（与上次同格式，允许直接覆盖重载），点击「确认重载」即可更新。";
+  else if (selected && !previous) message = "已选择 " + selected + " 文件，点击「确认重载」将用该文件重新分章。";
+  else if (selected) message = "将由原来的 " + previous + " 切换为 " + selected + " 文件重载，正文相同的块会保留原笔记。";
   document.getElementById("reloadFormatHint").textContent = message;
 }
-bindDropzone("reloadDropzone", "reloadFile", /\.(epub|azw3|mobi)$/i, setReloadFile);
+bindDropzone("reloadDropzone", "reloadFile", /\.(epub|azw3|mobi|md|txt)$/i, setReloadFile);
 document.getElementById("btnClearReloadFile").onclick = () => setReloadFile(null);
 document.getElementById("cancelReload").onclick = () => reloadDlg.close();
 document.getElementById("reloadForm").onsubmit = async event => {
@@ -1565,22 +1565,31 @@ document.getElementById("reloadForm").onsubmit = async event => {
   const btn = document.getElementById("applyReload");
   if (btn.disabled) return;
   btn.disabled = true;
+  btn.textContent = "重载中…";
   try {
     const body = {action:"reload", book_id:bookId, confirmed:true};
     const file = selectedReloadFile || document.getElementById("reloadFile").files[0];
     if (file) {
-      body.ebook = await asDataURL(file);
-      body.format = file.name.split(".").pop().toLowerCase();
+      const fmt = file.name.split(".").pop().toLowerCase();
+      body.format = fmt;
+      if (/^(epub|azw3|mobi)$/.test(fmt)) {
+        body.ebook = await asDataURL(file);
+      } else {
+        body.text = await file.text();
+      }
     }
     const data = await api("/action", body);
     reloadDlg.close();
     toast(data.message || "重载完成");
-    await loadBooks();
-    if (current && current.book_id === bookId) await refreshCurrent();
+    lastShelfSig = "";
+    lastPanelSig = "";
+    await loadBooks(true);
+    if (current && current.book_id === bookId) await openBook(bookId, true);
   } catch (error) {
     toast(describeError(error), true);
   } finally {
     btn.disabled = false;
+    btn.textContent = "确认重载";
   }
 };
 
