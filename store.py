@@ -47,29 +47,157 @@ def _now() -> float:
 
 
 CHAPTER_LINE = re.compile(
-    r"^(?:第[零〇一二三四五六七八九十百千万两0-9]+[章回]|chapter\s+(?:\d+|[ivxlcdm]+)\b)",
+    r"^(?:第[零〇一二三四五六七八九十百千万两0-9]+[章回讲课幕]|(?:chapter|lecture|lesson)\s+(?:\d+|[ivxlcdm]+)\b)",
     re.IGNORECASE,
 )
 
+FRONT_BACK_LINE = re.compile(
+    r"^(?:引子|楔子|序|序言|序章|前言|自序|代序|重印前记|导言|导论|绪论|尾声|后记|跋|结语|附录[零〇一二三四五六七八九十百0-9A-Za-z]*|番外[零〇一二三四五六七八九十百0-9]*)(?:[\s·:：\-—]+[^\s]{1,24})?$"
+)
+
+FALLBACK_SECTION_LINE = re.compile(
+    r"^(?:第[零〇一二三四五六七八九十百千万两0-9]+[篇卷部节辑]|(?:part|section)\s+(?:\d+|[ivxlcdm]+)\b)",
+    re.IGNORECASE,
+)
+
+NUMBERED_ITEM_LINE = re.compile(
+    r"^(?:[（(][一二三四五六七八九十百零〇两0-9]{1,4}[）)]|[一二三四五六七八九十百零〇两]{1,4}[、.．]|0?[1-9][0-9]{0,2}[、.．])\s*\S+"
+)
+
+MD_HEADING_LINE = re.compile(r"^(#{1,3})[ \t]+(.+?)(?:[ \t]+#+)?\s*$")
+MD_FENCE_LINE = re.compile(r"^\s*(```|~~~)")
+PLAIN_SEGMENT_TITLE = re.compile(r"^第 \d+ 段$")
+
 
 def chapter_heading(line):
-    return len(line) <= 100 and CHAPTER_LINE.match(line) and not re.search(r"[。！？；]", line)
+    return bool(line) and len(line) <= 100 and bool(CHAPTER_LINE.match(line)) and not re.search(r"[。！？；]", line)
 
 
-def plain_sections(text, size):
-    sections = []
-    start = pos = 0
-    name = ""
+def _front_back_heading(line):
+    return bool(line) and len(line) <= 40 and bool(FRONT_BACK_LINE.match(line)) and not re.search(r"[。！？；，,：:“”\"']", line)
+
+
+def _fallback_section_heading(line):
+    return bool(line) and len(line) <= 100 and bool(FALLBACK_SECTION_LINE.match(line)) and not re.search(r"[。！？；]", line)
+
+
+def _numbered_item_heading(line):
+    return bool(line) and len(line) <= 50 and bool(NUMBERED_ITEM_LINE.match(line)) and not re.search(r"[。！？；，,：:]", line)
+
+
+def _scan_markdown_headings(text):
+    headings = []
+    pos = 0
+    fence = None
     for line in text.splitlines(keepends=True):
-        title = line.strip()
-        if chapter_heading(title):
-            if text[start:pos].strip():
-                sections.append((name, text[start:pos]))
-            start, name = pos, title
+        stripped = line.strip()
+        fm = MD_FENCE_LINE.match(line)
+        if fm:
+            marker = fm.group(1)
+            if fence is None:
+                fence = marker
+            elif marker == fence:
+                fence = None
+            pos += len(line)
+            continue
+        if fence is None:
+            hm = MD_HEADING_LINE.match(stripped)
+            if hm:
+                title = hm.group(2).strip()[:100]
+                if title:
+                    headings.append((pos, len(hm.group(1)), title))
         pos += len(line)
+    return headings
+
+
+def _pick_markdown_level(headings):
+    counts = {1: 0, 2: 0, 3: 0}
+    for _, level, _ in headings:
+        counts[level] = counts.get(level, 0) + 1
+    if counts[1] >= 2:
+        return 1
+    if counts[2] >= 2 or (counts[1] == 1 and counts[2] >= 1):
+        return 2
+    if counts[3] >= 2:
+        return 3
+    for lvl in (1, 2, 3):
+        if counts[lvl] >= 1:
+            return lvl
+    return 0
+
+
+def _split_by_positions(text, marks, size):
+    sections = []
+    start = 0
+    name = ""
+    for pos, title in marks:
+        body = text[start:pos]
+        if body.strip():
+            sections.append((name, body))
+        start, name = pos, title
     if text[start:].strip():
         sections.append((name, text[start:]))
     return sized_sections(sections, size)
+
+
+def markdown_sections(text, size):
+    text = text or ""
+    headings = _scan_markdown_headings(text)
+    target_level = _pick_markdown_level(headings)
+    if not target_level:
+        return plain_sections(text, size, allow_markdown=False)
+    marks = [(pos, title) for pos, level, title in headings if level == target_level]
+    # 如果全文开头只有一行「# 书名」紧跟着第一个「## 章节」，避免单独切成几字的空标题块
+    if target_level > 1 and marks:
+        first_pos = marks[0][0]
+        preamble_lines = [ln.strip() for ln in text[:first_pos].splitlines() if ln.strip()]
+        if len(preamble_lines) == 1 and MD_HEADING_LINE.match(preamble_lines[0]):
+            marks[0] = (0, marks[0][1])
+    return _split_by_positions(text, marks, size)
+
+
+def plain_sections(text, size, allow_markdown=True):
+    text = text or ""
+    if allow_markdown:
+        md_headings = _scan_markdown_headings(text)
+        if len(md_headings) >= 2:
+            return markdown_sections(text, size)
+
+    tier1, tier2, tier3, numbered = [], [], [], []
+    pos = 0
+    prev_blank = True
+    for line in text.splitlines(keepends=True):
+        title = line.strip()
+        if chapter_heading(title):
+            tier1.append((pos, title))
+        elif _front_back_heading(title) and prev_blank:
+            tier2.append((pos, title))
+        elif _fallback_section_heading(title):
+            tier3.append((pos, title))
+        elif _numbered_item_heading(title) and prev_blank:
+            numbered.append((pos, title))
+        prev_blank = not title
+        pos += len(line)
+
+    marks = []
+    if len(tier1) >= 2:
+        marks = sorted(tier1 + tier2, key=lambda item: item[0])
+    elif len(tier3) >= 2:
+        marks = sorted(tier1 + tier2 + tier3, key=lambda item: item[0])
+    elif tier1:
+        marks = sorted(tier1 + tier2, key=lambda item: item[0])
+    elif len(numbered) >= 2:
+        # 仅当相邻编号之间平均正文长度足够（>= 200 字）时才视为分篇，防止把正文里的短清单误切
+        spans = [numbered[i + 1][0] - numbered[i][0] for i in range(len(numbered) - 1)]
+        spans.append(len(text) - numbered[-1][0])
+        if spans and (sum(spans) / len(spans)) >= 200:
+            marks = sorted(numbered + tier2, key=lambda item: item[0])
+    elif tier3:
+        marks = sorted(tier3 + tier2, key=lambda item: item[0])
+
+    if not marks:
+        return sized_sections([("", text)], size)
+    return _split_by_positions(text, marks, size)
 
 
 def sized_sections(sections, size):
@@ -166,17 +294,17 @@ class Store:
         if source:
             from .ebooks import read_ebook
             sections = read_ebook(source[1], source[0], size)
-        elif any(row["chapter_title"] for row in rows):
+        elif any(row["chapter_title"] and not PLAIN_SEGMENT_TITLE.fullmatch(row["chapter_title"]) for row in rows):
             # Older chapter imports retained labels but discarded the ebook TOC.
             sections = []
             for row in rows:
                 name = row["chapter_title"]
                 parts = plain_sections(row["text"], size)
-                if re.fullmatch(r"第 \d+ 段", name or "") or not name:
+                if PLAIN_SEGMENT_TITLE.fullmatch(name or "") or not name:
                     sections.extend(parts)
                 elif any(chapter_heading(title) for title, _ in parts):
                     for title, body in parts:
-                        sections.append((name if title.startswith("第 ") and title.endswith(" 段") else title, body))
+                        sections.append((name if PLAIN_SEGMENT_TITLE.fullmatch(title) else title, body))
                 else:
                     sections.append((name, row["text"]))
         else:
@@ -369,7 +497,7 @@ class Store:
             return None, 0
         if not titles:
             return None, 0
-        numbered = [t for t in titles if re.match(r"^第[0-9一二三四五六七八九十百零两]+[章节回卷集部篇]", t)]
+        numbered = [t for t in titles if re.match(r"^第[0-9一二三四五六七八九十百零两]+[章节回卷集部篇讲课幕辑]", t)]
         total = len(numbered) or len(titles)
         with self._lock:
             done = [row[0] for row in self._db.execute(
@@ -574,10 +702,10 @@ class Store:
 CJK = re.compile(r"[\u4e00-\u9fff]")
 WORD = re.compile(r"[A-Za-z0-9]{2,}")
 CJK_RUN = re.compile(r"[\u4e00-\u9fff]+")
-CHAPTER = re.compile(r"第([0-9一二三四五六七八九十百两]{1,4})([章节回卷集部篇])")
+CHAPTER = re.compile(r"第([0-9一二三四五六七八九十百两]{1,4})([章节回卷集部篇讲课幕辑])")
 CHAPTER_HEAD = re.compile(
-    r"(?:^|\n)\s*(第[0-9一二三四五六七八九十百零两]{1,6}[章节回卷集部篇][^\n]{0,20}"
-    r"|引子|楔子|序章|序言|尾声|后记)\s*(?=\n|$)")
+    r"(?:^|\n)\s*(第[0-9一二三四五六七八九十百零两]{1,6}[章节回卷集部篇讲课幕辑][^\n]{0,20}"
+    r"|引子|楔子|序章|序言|前言|自序|导言|导论|绪论|尾声|后记|跋)\s*(?=\n|$)")
 CN_DIGIT = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
             "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
 

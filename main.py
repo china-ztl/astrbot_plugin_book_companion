@@ -21,7 +21,7 @@ from astrbot.api.event import filter, AstrMessageEvent
 from astrbot.api.message_components import File, Reply
 from astrbot.api.star import Context, Star, StarTools, register
 
-from .store import Store, plain_sections, series_key as store_series_key, chapter_number as store_chapter_number
+from .store import Store, plain_sections, markdown_sections, series_key as store_series_key, chapter_number as store_chapter_number
 
 PLUGIN_NAME = "astrbot_plugin_book_companion"
 
@@ -786,10 +786,10 @@ class BookCompanionPlugin(Star):
                 book_id = await asyncio.to_thread(import_pdf)
             except Exception as error:
                 return {"status": "error", "message": f"PDF 导入失败：{error}"}
-        elif data.get("format") == "txt":
-            book_id = self.store.add_chapters(title, author, plain_sections(text, self.chunk_size))
+        elif data.get("format") in ("md", "markdown"):
+            book_id = self.store.add_chapters(title, author, markdown_sections(text, self.chunk_size))
         else:
-            book_id = self.store.add_book(title, text, author=author, chunk_size=self.chunk_size)
+            book_id = self.store.add_chapters(title, author, plain_sections(text, self.chunk_size))
         book = self.store.get_book(book_id)
         logger.info("[图文读书伴] 添加《%s》%s 字 / %s 块", title, book["total_chars"], book["chunk_count"])
         result = {"status": "ok", "data": book}
