@@ -61,9 +61,42 @@ CREATE TABLE IF NOT EXISTS plugin_state (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS reading_styles (
+    style_id   TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    prompt     TEXT NOT NULL,
+    is_builtin INTEGER NOT NULL DEFAULT 0,
+    sort_order INTEGER NOT NULL DEFAULT 100,
+    updated_at REAL NOT NULL
+);
 """
 
 VALID_STYLES = ("auto", "literature", "history", "technical")
+
+DEFAULT_READING_STYLES = (
+    (
+        "literature",
+        "文学/小说",
+        "聚焦具体场景、人物微妙的心理与抉择、命运反差、文笔节奏，以及真正打动你的细节，自然写出你的理解和感受。"
+        "如果有特别惊艳或有余味的句子，可自然化用或简短引用 1 至 2 句，不必生硬罗列。",
+        1,
+    ),
+    (
+        "history",
+        "历史/传记",
+        "聚焦时代语境、人物所处的制度与现实局限、关键事件因果以及作者的叙事视角，结合具体史实或细节写出你的理解与感慨。",
+        2,
+    ),
+    (
+        "technical",
+        "专业/教材",
+        "围绕本段实际讨论的问题展开：讲概念时抓住定义和容易混淆的边界；讲观点时交代作者的论据；讲方法时说明适用条件、关键步骤与局限。"
+        "遇到公式或推导，核对符号、上下标、单位、假设与结论；遇到图表，结合图例、坐标轴、箭头或表头说明它揭示了什么；"
+        "遇到法律或社科案例时，结合事实与规范说明作者如何得出判断。",
+        3,
+    ),
+)
+DEFAULT_STYLE_MAP = {sid: (name, prompt, order) for sid, name, prompt, order in DEFAULT_READING_STYLES}
 
 DEFAULT_SCHEDULE = {
     "enabled": False,
@@ -407,9 +440,19 @@ class Store:
         with self._lock:
             self._db.executescript(SCHEMA)
             self._migrate()
+            self._ensure_builtin_styles()
             self._db.execute("CREATE TABLE IF NOT EXISTS page_images(book_id TEXT, idx INTEGER, page INTEGER, image BLOB, PRIMARY KEY(book_id,idx))")
             self._db.execute("UPDATE chunks SET status='pending' WHERE status='reading'")
             self._db.commit()
+
+    def _ensure_builtin_styles(self):
+        now = _now()
+        for sid, name, prompt, order in DEFAULT_READING_STYLES:
+            self._db.execute(
+                "INSERT OR IGNORE INTO reading_styles(style_id,name,prompt,is_builtin,sort_order,updated_at) "
+                "VALUES(?,?,?,1,?,?)",
+                (sid, name, prompt, order, now),
+            )
 
     def _migrate(self):
         """平滑迁移老库，只增量补列与建表，绝不清空原有书籍和笔记。"""
@@ -449,6 +492,139 @@ class Store:
                 (str(key), str(value or "")),
             )
 
+    def get_ui_prefs(self):
+        raw = self.get_state("ui_prefs_json", "")
+        if not raw:
+            return {}
+        try:
+            data = json.loads(raw)
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def save_ui_pref(self, key, value):
+        k = str(key or "").strip()[:60]
+        if not k:
+            raise ValueError("缺少偏好键名")
+        prefs = self.get_ui_prefs()
+        if value is None:
+            prefs.pop(k, None)
+        else:
+            prefs[k] = value
+        self.set_state("ui_prefs_json", json.dumps(prefs, ensure_ascii=False))
+        return prefs
+
+    # ---------- 阅读风格管理（内置可改/恢复 + 自定义新建/删除） ----------
+    def list_reading_styles(self):
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT style_id,name,prompt,is_builtin,sort_order,updated_at FROM reading_styles "
+                "ORDER BY is_builtin DESC, sort_order ASC, updated_at ASC"
+            ).fetchall()
+        out = []
+        for r in rows:
+            sid = r["style_id"]
+            default_info = DEFAULT_STYLE_MAP.get(sid)
+            def_name = default_info[0] if default_info else ""
+            def_prompt = default_info[1] if default_info else ""
+            is_builtin = bool(r["is_builtin"])
+            is_modified = is_builtin and default_info is not None and (
+                r["name"] != def_name or r["prompt"] != def_prompt
+            )
+            out.append({
+                "style_id": sid,
+                "name": r["name"],
+                "prompt": r["prompt"],
+                "is_builtin": is_builtin,
+                "is_modified": is_modified,
+                "default_name": def_name,
+                "default_prompt": def_prompt,
+                "sort_order": r["sort_order"],
+                "updated_at": r["updated_at"],
+            })
+        return out
+
+    def get_reading_style(self, style_id):
+        sid = str(style_id or "").strip()
+        if not sid:
+            return None
+        with self._lock:
+            r = self._db.execute(
+                "SELECT style_id,name,prompt,is_builtin,sort_order,updated_at FROM reading_styles WHERE style_id=?",
+                (sid,),
+            ).fetchone()
+        if not r:
+            return None
+        default_info = DEFAULT_STYLE_MAP.get(sid)
+        return {
+            "style_id": r["style_id"],
+            "name": r["name"],
+            "prompt": r["prompt"],
+            "is_builtin": bool(r["is_builtin"]),
+            "default_name": default_info[0] if default_info else "",
+            "default_prompt": default_info[1] if default_info else "",
+        }
+
+    def is_valid_style(self, style_id):
+        sid = str(style_id or "").strip()
+        if sid == "auto":
+            return True
+        return self.get_reading_style(sid) is not None
+
+    def save_reading_style(self, style_id="", name="", prompt=""):
+        sid = str(style_id or "").strip()
+        clean_name = str(name or "").strip()[:30]
+        clean_prompt = str(prompt or "").strip()[:1500]
+        if not clean_name:
+            raise ValueError("风格名称不能为空")
+        if len(clean_prompt) < 6:
+            raise ValueError("阅读提示词太短（至少 6 个字）")
+        now = _now()
+        with self._lock, self._db:
+            if sid:
+                existing = self._db.execute(
+                    "SELECT is_builtin, sort_order FROM reading_styles WHERE style_id=?", (sid,)
+                ).fetchone()
+                if not existing:
+                    raise ValueError("要编辑的风格不存在")
+                self._db.execute(
+                    "UPDATE reading_styles SET name=?, prompt=?, updated_at=? WHERE style_id=?",
+                    (clean_name, clean_prompt, now, sid),
+                )
+            else:
+                sid = "custom_" + uuid.uuid4().hex[:8]
+                self._db.execute(
+                    "INSERT INTO reading_styles(style_id,name,prompt,is_builtin,sort_order,updated_at) "
+                    "VALUES(?,?,?,0,100,?)",
+                    (sid, clean_name, clean_prompt, now),
+                )
+        return self.get_reading_style(sid)
+
+    def reset_reading_style(self, style_id):
+        sid = str(style_id or "").strip()
+        default_info = DEFAULT_STYLE_MAP.get(sid)
+        if not default_info:
+            raise ValueError("只有内置风格支持恢复默认")
+        name, prompt, order = default_info
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT OR REPLACE INTO reading_styles(style_id,name,prompt,is_builtin,sort_order,updated_at) "
+                "VALUES(?,?,?,1,?,?)",
+                (sid, name, prompt, order, _now()),
+            )
+        return self.get_reading_style(sid)
+
+    def delete_reading_style(self, style_id):
+        sid = str(style_id or "").strip()
+        if sid in DEFAULT_STYLE_MAP:
+            raise ValueError("内置风格不可删除，如需还原请点击「恢复默认」")
+        with self._lock, self._db:
+            cur = self._db.execute("DELETE FROM reading_styles WHERE style_id=? AND is_builtin=0", (sid,))
+            if cur.rowcount == 0:
+                raise ValueError("自定义风格不存在")
+            self._db.execute("UPDATE books SET reading_style='auto', updated_at=? WHERE reading_style=?", (_now(), sid))
+        return True
+
     # ---------- 书 ----------
     def add_book(self, title, text, author="", chunk_size=6000, reading_style="auto"):
         title = (title or "").strip() or "未命名"
@@ -465,7 +641,9 @@ class Store:
 
     def _insert(self, title, author, texts, pages, names=None, source=None, reading_style="auto"):
         book_id = "book_" + uuid.uuid4().hex[:12]
-        style = reading_style if reading_style in VALID_STYLES else "auto"
+        style = str(reading_style or "auto").strip()
+        if not self.is_valid_style(style):
+            style = "auto"
         total = len(texts)
         is_pdf = bool(pages)
         skip_flags = [
@@ -605,12 +783,12 @@ class Store:
         return "段"
 
     def resolve_book_style(self, book_id):
-        """返回生效的阅读风格（literature / history / technical）。"""
+        """返回生效的阅读风格 ID（内置或用户自定义风格）。"""
         book = self.get_book(book_id)
         if not book:
             return "literature"
         style = str(book.get("reading_style") or "auto").strip()
-        if style in ("literature", "history", "technical"):
+        if style and style != "auto" and self.get_reading_style(style) is not None:
             return style
         with self._lock:
             fmt_row = self._db.execute(
@@ -630,7 +808,7 @@ class Store:
 
     def set_reading_style(self, book_id, style):
         style = str(style or "auto").strip()
-        if style not in VALID_STYLES:
+        if not self.is_valid_style(style):
             raise ValueError("不支持的阅读风格")
         with self._lock, self._db:
             self._db.execute("UPDATE books SET reading_style=?, updated_at=? WHERE book_id=?",
@@ -925,6 +1103,7 @@ class Store:
                 "(SELECT COUNT(*) FROM chunks c WHERE c.book_id=b.book_id AND c.status='failed') AS failed_count,"
                 "(SELECT COUNT(*) FROM shared_notes n WHERE n.book_id=b.book_id) AS shared_note_count"
                 " FROM books b" + where + " ORDER BY b.created_at DESC").fetchall()
+        style_map = {s["style_id"]: s["name"] for s in self.list_reading_styles()}
         result = []
         for r in rows:
             item = dict(r)
@@ -933,11 +1112,13 @@ class Store:
             item["quotes"] = _parse_json_list(item.get("quotes_json"))
             item["schedule"] = normalize_schedule(item.get("schedule_json"))
             raw_style = str(item.get("reading_style") or "auto").strip()
-            item["reading_style"] = raw_style if raw_style in VALID_STYLES else "auto"
-            item["resolved_style"] = (
-                raw_style if raw_style in ("literature", "history", "technical")
+            item["reading_style"] = raw_style if (raw_style == "auto" or raw_style in style_map) else "auto"
+            resolved = (
+                raw_style if (raw_style != "auto" and raw_style in style_map)
                 else infer_reading_style(item.get("title", ""), item.get("source_format", ""))
             )
+            item["resolved_style"] = resolved
+            item["resolved_style_name"] = style_map.get(resolved, resolved)
             item["co_read_enabled"] = bool(item.get("co_read_enabled"))
             item["co_read_chapter"] = int(item.get("co_read_chapter") or 0)
             result.append(item)
@@ -1125,26 +1306,35 @@ class Store:
                                    (book_id, idx)).fetchone()
         return row["text"] if row else ""
 
-    def previous_done_summary(self, book_id, idx, max_chars=220):
-        """取当前块之前最近一块已读笔记，供连贯阅读带前情用。"""
+    def previous_done_summaries(self, book_id, idx, count=2, per_chars=160):
+        """取当前块之前最近 count 块已读笔记（按顺序返回），供连贯阅读带前情脉络。"""
         with self._lock:
-            row = self._db.execute(
+            rows = self._db.execute(
                 "SELECT idx, chapter_title, summary FROM chunks "
-                "WHERE book_id=? AND idx<? AND status='done' AND summary!='' ORDER BY idx DESC LIMIT 1",
-                (book_id, int(idx)),
-            ).fetchone()
-        if not row:
-            return "", ""
-        summary = re.sub(r"\s+", " ", str(row["summary"] or "")).strip()
-        if len(summary) > max_chars:
-            cut = summary[:max_chars]
-            for sep in ("。", "！", "？", "；"):
-                pos = cut.rfind(sep)
-                if pos >= max_chars // 2:
-                    cut = cut[:pos + 1]
-                    break
-            summary = cut
-        return str(row["chapter_title"] or f"第 {row['idx'] + 1} 段"), summary
+                "WHERE book_id=? AND idx<? AND status='done' AND summary!='' ORDER BY idx DESC LIMIT ?",
+                (book_id, int(idx), max(1, int(count))),
+            ).fetchall()
+        if not rows:
+            return []
+        items = []
+        for row in reversed(rows):
+            summary = re.sub(r"\s+", " ", str(row["summary"] or "")).strip()
+            if len(summary) > per_chars:
+                cut = summary[:per_chars]
+                for sep in ("。", "！", "？", "；"):
+                    pos = cut.rfind(sep)
+                    if pos >= per_chars // 2:
+                        cut = cut[:pos + 1]
+                        break
+                summary = cut
+            title = str(row["chapter_title"] or f"第 {row['idx'] + 1} 段")
+            items.append((title, summary))
+        return items
+
+    def previous_done_summary(self, book_id, idx, max_chars=220):
+        """兼容单条前情调用：取最近 1 块已读笔记。"""
+        items = self.previous_done_summaries(book_id, idx, count=1, per_chars=max_chars)
+        return items[0] if items else ("", "")
 
     def next_pending(self, book_id):
         with self._lock:
@@ -1194,8 +1384,15 @@ class Store:
             args.append(int(until_idx))
         with self._lock:
             n = self._db.execute(sql, args).rowcount
-            self._db.execute("UPDATE books SET status='pending', updated_at=? WHERE book_id=?",
-                             (_now(), book_id))
+            if until_idx is None:
+                self._db.execute(
+                    "UPDATE books SET status='pending', overview='', characters_json='', quotes_json='', "
+                    "overview_updated_at=NULL, updated_at=? WHERE book_id=?",
+                    (_now(), book_id),
+                )
+            else:
+                self._db.execute("UPDATE books SET status='pending', updated_at=? WHERE book_id=?",
+                                 (_now(), book_id))
             self._db.commit()
         return n
 
@@ -1424,8 +1621,9 @@ class Store:
         if not book:
             raise ValueError("书不存在")
         unit = self.book_unit(book_id)
-        style_map = {"literature": "文学/小说", "history": "历史/传记", "technical": "专业/教材"}
         resolved_style = self.resolve_book_style(book_id)
+        style_obj = self.get_reading_style(resolved_style)
+        style_label = style_obj["name"] if style_obj else resolved_style
         chunks = self.list_chunks(book_id, limit=5000)
         notes = self.list_shared_notes(book_id)
         by_chunk = {}
@@ -1442,7 +1640,7 @@ class Store:
         meta = []
         if book.get("author"):
             meta.append(f"- **作者**：{book['author']}")
-        meta.append(f"- **阅读风格**：{style_map.get(resolved_style, resolved_style)}")
+        meta.append(f"- **阅读风格**：{style_label}")
         meta.append(f"- **阅读进度**：已读 {len(done)} / {len(readable)} {unit}")
         meta.append(f"- **导出时间**：{time.strftime('%Y-%m-%d %H:%M')}")
         lines.extend(meta)

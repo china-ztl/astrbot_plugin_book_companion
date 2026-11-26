@@ -1099,6 +1099,260 @@ dialog::backdrop{
   color:var(--ink);
 }
 
+/* 可拖动、可 8 方向边缘拉动缩放的桌面级宽屏浮窗（阅读风格管理 / 使用说明） */
+dialog.win-dlg{
+  position:fixed;
+  margin:0;
+  padding:0;
+  width:auto;
+  max-width:none;
+  max-height:none;
+  border:none;
+  background:transparent;
+  box-shadow:none;
+  overflow:visible;
+}
+dialog.win-dlg::backdrop{
+  background:rgba(24,22,20,.46);
+  backdrop-filter:blur(2px);
+}
+.win-shell{
+  width:100%;
+  height:100%;
+  display:flex;
+  flex-direction:column;
+  overflow:hidden;
+  border-radius:14px;
+  background:var(--surface);
+  border:1px solid var(--line-strong);
+  box-shadow:0 24px 64px rgba(15,20,30,.28);
+  position:relative;
+}
+.win-topbar{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  padding:11px 16px;
+  background:var(--surface);
+  border-bottom:1px solid var(--line);
+  cursor:move;
+  user-select:none;
+  flex:none;
+}
+.win-topbar-title{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  min-width:0;
+}
+.win-topbar h2{
+  margin:0;
+  font:600 15.5px/1.25 var(--font-heading);
+  color:var(--ink);
+  white-space:nowrap;
+}
+.win-topbar-hint{
+  font-size:11.5px;
+  color:var(--muted);
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.win-topbar-acts{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex:none;
+}
+.win-topbar-acts button{
+  padding:3px 9px;
+  font-size:12px;
+  cursor:pointer;
+}
+.win-split{
+  display:grid;
+  grid-template-columns:210px minmax(0,1fr);
+  flex:1;
+  min-height:0;
+  overflow:hidden;
+}
+@media(max-width:680px){
+  .win-split{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr)}
+  .win-nav{border-right:none;border-bottom:1px solid var(--line);flex-direction:row;flex-wrap:wrap}
+}
+.win-nav{
+  border-right:1px solid var(--line);
+  background:var(--surface-2);
+  padding:12px;
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  overflow-y:auto;
+}
+.win-nav-item{
+  width:100%;
+  text-align:left;
+  padding:8px 10px;
+  border-radius:8px;
+  border:1px solid transparent;
+  background:transparent;
+  color:var(--ink-soft);
+  font:13px/1.35 var(--font-sans);
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:6px;
+}
+.win-nav-item:hover{background:var(--surface-hover);color:var(--ink)}
+.win-nav-item.on{
+  background:var(--surface);
+  border-color:var(--accent);
+  color:var(--accent);
+  font-weight:600;
+}
+.win-badge{
+  font-size:10.5px;
+  padding:1px 6px;
+  border-radius:999px;
+  background:var(--surface-2);
+  color:var(--muted);
+  border:1px solid var(--line);
+  flex:none;
+}
+.win-nav-item.on .win-badge{
+  background:var(--accent-soft);
+  color:var(--accent);
+  border-color:transparent;
+}
+.win-main{
+  padding:16px 20px 20px;
+  overflow-y:auto;
+  background:var(--surface);
+  min-width:0;
+}
+.win-field-lb{
+  display:block;
+  font-size:12.5px;
+  font-weight:600;
+  color:var(--ink);
+  margin:0 0 5px;
+}
+.win-input,.win-textarea{
+  width:100%;
+  font:13.5px/1.62 var(--font-sans);
+  padding:9px 11px;
+  border:1px solid var(--line);
+  border-radius:9px;
+  background:var(--surface-2);
+  color:var(--ink);
+  outline:none;
+}
+.win-input:focus,.win-textarea:focus{
+  border-color:var(--accent);
+  background:var(--surface);
+  box-shadow:0 0 0 3px var(--accent-soft);
+}
+.win-textarea{
+  min-height:170px;
+  resize:vertical;
+}
+.win-guard{
+  margin-top:10px;
+  padding:9px 12px;
+  border-radius:8px;
+  background:var(--note-bg);
+  border:1px dashed var(--line-strong);
+  font-size:12px;
+  line-height:1.6;
+  color:var(--muted);
+}
+.win-preview-box{
+  margin-top:8px;
+  padding:9px 12px;
+  border-radius:8px;
+  background:var(--surface-2);
+  border:1px solid var(--line);
+  font-size:12px;
+  line-height:1.62;
+  color:var(--ink-soft);
+  white-space:pre-wrap;
+  display:none;
+}
+.win-preview-box.show{display:block}
+.win-acts{
+  margin-top:14px;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+}
+.win-acts-group{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+
+/* 8 方向边缘/四角缩放热区 */
+.win-resizer{position:absolute;z-index:5;touch-action:none}
+.win-resizer[data-dir="n"]{top:-4px;left:10px;right:10px;height:8px;cursor:ns-resize}
+.win-resizer[data-dir="s"]{bottom:-4px;left:10px;right:10px;height:8px;cursor:ns-resize}
+.win-resizer[data-dir="w"]{left:-4px;top:10px;bottom:10px;width:8px;cursor:ew-resize}
+.win-resizer[data-dir="e"]{right:-4px;top:10px;bottom:10px;width:8px;cursor:ew-resize}
+.win-resizer[data-dir="nw"]{top:-5px;left:-5px;width:14px;height:14px;cursor:nwse-resize;z-index:6}
+.win-resizer[data-dir="ne"]{top:-5px;right:-5px;width:14px;height:14px;cursor:nesw-resize;z-index:6}
+.win-resizer[data-dir="sw"]{bottom:-5px;left:-5px;width:14px;height:14px;cursor:nesw-resize;z-index:6}
+.win-resizer[data-dir="se"]{bottom:-5px;right:-5px;width:16px;height:16px;cursor:nwse-resize;z-index:6}
+.win-grip{
+  position:absolute;right:5px;bottom:5px;width:11px;height:11px;pointer-events:none;
+  background:
+    linear-gradient(135deg,transparent 42%,var(--line-strong) 42%,var(--line-strong) 54%,transparent 54%),
+    linear-gradient(135deg,transparent 70%,var(--line-strong) 70%,var(--line-strong) 82%,transparent 82%);
+  opacity:.75;
+}
+
+/* 使用说明浮窗内部排版 */
+.guide-sec h3{
+  margin:0 0 10px;
+  font:600 15.5px/1.35 var(--font-heading);
+  color:var(--ink);
+}
+.guide-sec p{margin:0 0 9px;font-size:13px;line-height:1.65;color:var(--ink-soft)}
+.cmd-row{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  padding:8px 12px;
+  border-radius:8px;
+  background:var(--note-bg);
+  border:1px solid var(--line);
+  margin-bottom:7px;
+}
+.cmd-code{
+  font:600 13px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;
+  color:var(--accent);
+}
+.cmd-desc{font-size:12.5px;color:var(--ink-soft);margin-top:2px}
+.tip-grid{
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:9px;
+}
+@media(max-width:640px){.tip-grid{grid-template-columns:1fr}}
+.tip-card{
+  padding:10px 12px;
+  border-radius:9px;
+  background:var(--note-bg);
+  border:1px solid var(--line);
+}
+.tip-card strong{display:block;font-size:13px;color:var(--ink);margin-bottom:4px}
+.tip-card span{font-size:12.5px;line-height:1.6;color:var(--ink-soft)}
+.settings-footer-row{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  padding-top:4px;
+}
+
 /* 轻提示 */
 #toast{
   position:fixed;left:50%;bottom:26px;transform:translateX(-50%);
@@ -1127,6 +1381,7 @@ dialog::backdrop{
     <button id="btnAdd" class="primary">＋ 添加书籍</button>
     <button id="btnArchived">显示归档</button>
     <button id="btnSettings">设置</button>
+    <button id="btnGuide">使用说明</button>
     <button id="btnRefresh">刷新</button>
   </div>
 </header>
@@ -1302,11 +1557,70 @@ dialog::backdrop{
       <label class="field check"><input id="sShowChapter" type="checkbox"><span>书架里带上读到第几章</span></label>
       <label class="field check"><input id="sAllowSearch" type="checkbox"><span>允许模型检索原文</span></label>
     </div>
-    <footer>
-      <button type="button" id="btnSettingsCancel">取消</button>
-      <button type="submit" class="primary" id="btnSettingsSave">保存</button>
-    </footer>
+    <div class="settings-footer-row">
+      <button type="button" id="btnOpenStylesFromSettings">✎ 管理阅读风格</button>
+      <div style="display:flex;gap:10px">
+        <button type="button" id="btnSettingsCancel">取消</button>
+        <button type="submit" class="primary" id="btnSettingsSave">保存</button>
+      </div>
+    </div>
   </form>
+</dialog>
+
+<dialog id="stylesDlg" class="win-dlg" aria-label="阅读风格管理">
+  <div class="win-shell">
+    <div class="win-topbar" data-drag-handle="1" title="按住标题栏可拖动，双击或点右侧按钮重置大小">
+      <div class="win-topbar-title">
+        <h2>阅读风格管理</h2>
+        <span class="win-topbar-hint">可拖动标题栏 · 鼠标移到四边/四角可自由拉伸大小并自动记住</span>
+      </div>
+      <div class="win-topbar-acts">
+        <button type="button" id="btnStylesResetWin" title="恢复默认窗口大小与居中位置">重置大小</button>
+        <button type="button" id="btnStylesClose">关闭</button>
+      </div>
+    </div>
+    <div class="win-split">
+      <div class="win-nav" id="stylesNav"></div>
+      <div class="win-main" id="stylesMain"></div>
+    </div>
+    <span class="win-grip" aria-hidden="true"></span>
+  </div>
+  <div class="win-resizer" data-dir="n"></div>
+  <div class="win-resizer" data-dir="s"></div>
+  <div class="win-resizer" data-dir="e"></div>
+  <div class="win-resizer" data-dir="w"></div>
+  <div class="win-resizer" data-dir="ne"></div>
+  <div class="win-resizer" data-dir="nw"></div>
+  <div class="win-resizer" data-dir="se"></div>
+  <div class="win-resizer" data-dir="sw"></div>
+</dialog>
+
+<dialog id="guideDlg" class="win-dlg" aria-label="使用说明">
+  <div class="win-shell">
+    <div class="win-topbar" data-drag-handle="1" title="按住标题栏可拖动，双击或点右侧按钮重置大小">
+      <div class="win-topbar-title">
+        <h2>图文读书伴 · 使用说明</h2>
+        <span class="win-topbar-hint">可拖动标题栏 · 边缘可拉动缩放并记住大小</span>
+      </div>
+      <div class="win-topbar-acts">
+        <button type="button" id="btnGuideResetWin" title="恢复默认窗口大小与居中位置">重置大小</button>
+        <button type="button" id="btnGuideClose">关闭</button>
+      </div>
+    </div>
+    <div class="win-split">
+      <div class="win-nav" id="guideNav"></div>
+      <div class="win-main" id="guideMain"></div>
+    </div>
+    <span class="win-grip" aria-hidden="true"></span>
+  </div>
+  <div class="win-resizer" data-dir="n"></div>
+  <div class="win-resizer" data-dir="s"></div>
+  <div class="win-resizer" data-dir="e"></div>
+  <div class="win-resizer" data-dir="w"></div>
+  <div class="win-resizer" data-dir="ne"></div>
+  <div class="win-resizer" data-dir="nw"></div>
+  <div class="win-resizer" data-dir="se"></div>
+  <div class="win-resizer" data-dir="sw"></div>
 </dialog>
 
 <div id="toast"></div>
@@ -1331,6 +1645,15 @@ const rawOpenSet = new Set();    /* 已展开原文的 "bookId:idx" */
 const foldOpenSet = new Set();   /* 已展开折叠卡的 key（overview/notes/skipped） */
 let providerList = [];
 let defaultModelLabel = "";
+let readingStyles = [
+  { style_id:"literature", name:"文学/小说", prompt:"", is_builtin:true, is_modified:false },
+  { style_id:"history",    name:"历史/传记", prompt:"", is_builtin:true, is_modified:false },
+  { style_id:"technical",  name:"专业/教材", prompt:"", is_builtin:true, is_modified:false },
+];
+let uiPrefs = {};
+let activeStyleId = "literature";
+let styleDraftMode = false;
+let activeGuideTab = "cmds";
 let showArchived = false;   /* 归档分组默认收起 */
 let lastState = null;       /* 最近一次 /books 返回，重绘时沿用顶栏状态 */
 const STYLE_LABELS = { auto:"自动识别", literature:"文学/小说", history:"历史/传记", technical:"专业/教材" };
@@ -1460,7 +1783,11 @@ async function api(path, body){
     if (data.status !== "ok"){
       throw new Error(String(data.message || data.status || "请求失败"));
     }
-    return data.data === undefined ? data : data.data;
+    if (data.data === undefined) return data;
+    if (data.message && data.data && typeof data.data === "object" && !Array.isArray(data.data) && !("message" in data.data)){
+      return Object.assign({}, data.data, { message: data.message });
+    }
+    return data.data;
   }
   if (data === undefined || data === null){
     throw new Error("返回为空");
@@ -1795,6 +2122,13 @@ async function loadBooks(force){
     applyTheme(serverCode);
     writeStoredTheme(serverCode);
   }
+  if (data && Array.isArray(data.styles) && data.styles.length){
+    readingStyles = data.styles;
+    syncAddStyleOptions();
+  }
+  if (data && data.ui_prefs && typeof data.ui_prefs === "object"){
+    uiPrefs = Object.assign({}, uiPrefs, data.ui_prefs);
+  }
   books = data.books || [];
   const sig = shelfSignature(data);
   if (!force && sig === lastShelfSig){
@@ -2123,14 +2457,13 @@ function renderBook(book, chunks, sharedNotes){
 
     const styleSel = document.createElement("select");
     styleSel.className = "pill-select";
-    styleSel.title = "为本书单独选择阅读笔记风格";
-    const resolvedLabel = STYLE_LABELS[book.resolved_style] || "文学/小说";
-    for (const [val, lbl] of [
-      ["auto", `风格：自动（${resolvedLabel}）`],
-      ["literature", "风格：文学/小说"],
-      ["history", "风格：历史/传记"],
-      ["technical", "风格：专业/教材"],
-    ]){
+    styleSel.title = "为本书单独选择阅读笔记风格（含自定义风格）";
+    const resolvedLabel = book.resolved_style_name || styleNameById(book.resolved_style);
+    const styleOptions = [["auto", `风格：自动（${resolvedLabel}）`]];
+    for (const st of (readingStyles || [])){
+      styleOptions.push([st.style_id, `风格：${st.name}`]);
+    }
+    for (const [val, lbl] of styleOptions){
       const opt = document.createElement("option");
       opt.value = val;
       opt.textContent = lbl;
@@ -2147,6 +2480,9 @@ function renderBook(book, chunks, sharedNotes){
       }catch(error){ toast(describeError(error), true); }
     });
     strip.append(styleSel);
+    strip.append(mk("✎ 管理风格", "pill-btn",
+      () => openStylesWindow(book.reading_style && book.reading_style !== "auto" ? book.reading_style : book.resolved_style),
+      "查看/修改内置风格提示词，或新建你自己的专属阅读风格"));
 
     const coLabel = book.co_read_enabled ? `共读防剧透 ≤ 第${book.co_read_chapter || 0}${unit}` : "共读防剧透：关";
     strip.append(mk(coLabel, "pill-btn" + (book.co_read_enabled ? " is-active" : ""),
@@ -3151,6 +3487,12 @@ document.getElementById("btnArchived").addEventListener("click", () => {
   renderShelf(null);
 });
 document.getElementById("btnSettings").addEventListener("click", openSettings);
+document.getElementById("btnGuide").addEventListener("click", () => openGuideWindow());
+document.getElementById("btnOpenStylesFromSettings").addEventListener("click", () => {
+  const sDlg = document.getElementById("settingsDlg");
+  if (sDlg && typeof sDlg.close === "function") sDlg.close();
+  openStylesWindow();
+});
 document.getElementById("sVisibility").addEventListener("change", syncVisibilityFields);
 document.getElementById("btnSettingsCancel").addEventListener("click", () => {
   const el = document.getElementById("settingsDlg");
@@ -3160,6 +3502,528 @@ document.getElementById("settingsForm").addEventListener("submit", event => {
   event.preventDefault();
   saveSettings();
 });
+
+/* ---- 风格名称查表 & 同步添加弹窗下拉 ---- */
+function styleNameById(id){
+  const hit = (readingStyles || []).find(s => s.style_id === id);
+  return (hit && hit.name) || STYLE_LABELS[id] || id || "文学/小说";
+}
+function syncAddStyleOptions(){
+  const sel = document.getElementById("fStyle");
+  if (!sel) return;
+  const prev = sel.value || "auto";
+  sel.replaceChildren();
+  sel.append(Object.assign(document.createElement("option"), { value:"auto", textContent:"风格：自动识别" }));
+  for (const st of (readingStyles || [])){
+    sel.append(Object.assign(document.createElement("option"), { value:st.style_id, textContent:`风格：${st.name}` }));
+  }
+  sel.value = (prev === "auto" || (readingStyles || []).some(s => s.style_id === prev)) ? prev : "auto";
+}
+
+/* ---- 桌面级可拖动 + 8 方向边缘缩放浮窗引擎（localStorage + 后端双端持久化记住大小与位置） ---- */
+const WIN_STORAGE_PREFIX = "book_companion_win_";
+const winSaveTimers = new Map();
+
+function readWinGeom(prefKey){
+  if (uiPrefs && uiPrefs[prefKey] && typeof uiPrefs[prefKey] === "object"){
+    return uiPrefs[prefKey];
+  }
+  try{
+    const raw = window.localStorage && window.localStorage.getItem(WIN_STORAGE_PREFIX + prefKey);
+    if (raw){
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object") return parsed;
+    }
+  }catch(_){ /* 忽略沙箱限制 */ }
+  return null;
+}
+function writeWinGeom(prefKey, geom){
+  const clean = geom ? {
+    w: Math.round(geom.w), h: Math.round(geom.h),
+    x: Math.round(geom.x), y: Math.round(geom.y),
+  } : null;
+  if (clean) uiPrefs[prefKey] = clean;
+  else delete uiPrefs[prefKey];
+  try{
+    if (window.localStorage){
+      if (clean) window.localStorage.setItem(WIN_STORAGE_PREFIX + prefKey, JSON.stringify(clean));
+      else window.localStorage.removeItem(WIN_STORAGE_PREFIX + prefKey);
+    }
+  }catch(_){ /* 忽略 */ }
+  clearTimeout(winSaveTimers.get(prefKey));
+  winSaveTimers.set(prefKey, setTimeout(() => {
+    api("/action", { action:"save_ui_pref", key:prefKey, value:clean }).catch(() => {});
+  }, 350));
+}
+
+function initFloatingWindow(dlgId, prefKey, defaults){
+  const dlg = document.getElementById(dlgId);
+  if (!dlg) return null;
+  const minW = defaults.minW || 520;
+  const minH = defaults.minH || 360;
+  let state = { w: defaults.w || 900, h: defaults.h || 560, x: 40, y: 40 };
+
+  function clampAndApply(geom, centerIfNoPos){
+    const vw = Math.max(320, window.innerWidth || 1024);
+    const vh = Math.max(320, window.innerHeight || 700);
+    const effMinW = Math.min(minW, vw - 24);
+    const effMinH = Math.min(minH, vh - 24);
+    const maxW = Math.max(effMinW, vw - 20);
+    const maxH = Math.max(effMinH, vh - 20);
+    const w = Math.min(maxW, Math.max(effMinW, Number(geom.w) || defaults.w || 900));
+    const h = Math.min(maxH, Math.max(effMinH, Number(geom.h) || defaults.h || 560));
+    let x = centerIfNoPos ? Math.round((vw - w) / 2) : Number(geom.x);
+    let y = centerIfNoPos ? Math.round((vh - h) / 2) : Number(geom.y);
+    if (!Number.isFinite(x)) x = Math.round((vw - w) / 2);
+    if (!Number.isFinite(y)) y = Math.round((vh - h) / 2);
+    x = Math.min(Math.max(8, vw - w - 8), Math.max(8, x));
+    y = Math.min(Math.max(8, vh - h - 8), Math.max(8, y));
+    state = { w, h, x, y };
+    dlg.style.width = w + "px";
+    dlg.style.height = h + "px";
+    dlg.style.left = x + "px";
+    dlg.style.top = y + "px";
+  }
+
+  function resetToDefault(){
+    const vw = window.innerWidth || 1024;
+    const vh = window.innerHeight || 700;
+    clampAndApply({ w: Math.min(defaults.w || 900, vw - 48), h: Math.min(defaults.h || 560, vh - 64) }, true);
+    writeWinGeom(prefKey, null);
+    toast("已恢复默认窗口大小");
+  }
+
+  function openWin(){
+    const saved = readWinGeom(prefKey);
+    const vw = window.innerWidth || 1024;
+    const vh = window.innerHeight || 700;
+    if (saved && saved.w && saved.h){
+      clampAndApply(saved, saved.x === undefined || saved.y === undefined);
+    }else{
+      clampAndApply({ w: Math.min(defaults.w || 900, vw - 48), h: Math.min(defaults.h || 560, vh - 64) }, true);
+    }
+    if (!dlg.open && typeof dlg.showModal === "function") dlg.showModal();
+  }
+
+  /* 点遮罩空白处关闭 */
+  dlg.addEventListener("click", event => {
+    if (event.target === dlg) dlg.close();
+  });
+
+  /* 按住标题栏拖动位置；双击标题栏重置居中大小 */
+  const topbar = dlg.querySelector('[data-drag-handle="1"]');
+  if (topbar){
+    topbar.addEventListener("dblclick", event => {
+      if (event.target.closest("button")) return;
+      resetToDefault();
+    });
+    topbar.addEventListener("pointerdown", event => {
+      if (event.button !== 0 || event.target.closest("button")) return;
+      event.preventDefault();
+      const startX = event.clientX, startY = event.clientY;
+      const orig = Object.assign({}, state);
+      topbar.setPointerCapture(event.pointerId);
+      const onMove = ev => {
+        clampAndApply({ w: orig.w, h: orig.h, x: orig.x + (ev.clientX - startX), y: orig.y + (ev.clientY - startY) }, false);
+      };
+      const onUp = () => {
+        topbar.removeEventListener("pointermove", onMove);
+        topbar.removeEventListener("pointerup", onUp);
+        topbar.removeEventListener("pointercancel", onUp);
+        writeWinGeom(prefKey, state);
+      };
+      topbar.addEventListener("pointermove", onMove);
+      topbar.addEventListener("pointerup", onUp);
+      topbar.addEventListener("pointercancel", onUp);
+    });
+  }
+
+  /* 8 方向边缘/四角拖拽缩放 */
+  for (const handle of dlg.querySelectorAll(".win-resizer[data-dir]")){
+    const dir = handle.dataset.dir || "";
+    handle.addEventListener("pointerdown", event => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const startX = event.clientX, startY = event.clientY;
+      const orig = Object.assign({}, state);
+      const vw = Math.max(320, window.innerWidth || 1024);
+      const vh = Math.max(320, window.innerHeight || 700);
+      const effMinW = Math.min(minW, vw - 24);
+      const effMinH = Math.min(minH, vh - 24);
+      handle.setPointerCapture(event.pointerId);
+      const onMove = ev => {
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        let { w, h, x, y } = orig;
+        if (dir.includes("e")){
+          w = Math.min(vw - x - 8, Math.max(effMinW, orig.w + dx));
+        }
+        if (dir.includes("s")){
+          h = Math.min(vh - y - 8, Math.max(effMinH, orig.h + dy));
+        }
+        if (dir.includes("w")){
+          const maxDx = orig.w - effMinW;
+          const minDx = -(orig.x - 8);
+          const clampedDx = Math.min(maxDx, Math.max(minDx, dx));
+          x = orig.x + clampedDx;
+          w = orig.w - clampedDx;
+        }
+        if (dir.includes("n")){
+          const maxDy = orig.h - effMinH;
+          const minDy = -(orig.y - 8);
+          const clampedDy = Math.min(maxDy, Math.max(minDy, dy));
+          y = orig.y + clampedDy;
+          h = orig.h - clampedDy;
+        }
+        state = { w, h, x, y };
+        dlg.style.width = w + "px";
+        dlg.style.height = h + "px";
+        dlg.style.left = x + "px";
+        dlg.style.top = y + "px";
+      };
+      const onUp = () => {
+        handle.removeEventListener("pointermove", onMove);
+        handle.removeEventListener("pointerup", onUp);
+        handle.removeEventListener("pointercancel", onUp);
+        writeWinGeom(prefKey, state);
+      };
+      handle.addEventListener("pointermove", onMove);
+      handle.addEventListener("pointerup", onUp);
+      handle.addEventListener("pointercancel", onUp);
+    });
+  }
+
+  /* 浏览器缩放窗口时保持浮窗留在视口内 */
+  window.addEventListener("resize", () => {
+    if (dlg.open) clampAndApply(state, false);
+  });
+
+  return { dlg, open: openWin, close: () => dlg.close(), reset: resetToDefault };
+}
+
+const stylesWin = initFloatingWindow("stylesDlg", "styles_win", { w: 920, h: 580, minW: 540, minH: 380 });
+const guideWin = initFloatingWindow("guideDlg", "guide_win", { w: 900, h: 560, minW: 540, minH: 380 });
+
+document.getElementById("btnStylesClose").addEventListener("click", () => stylesWin && stylesWin.close());
+document.getElementById("btnStylesResetWin").addEventListener("click", () => stylesWin && stylesWin.reset());
+document.getElementById("btnGuideClose").addEventListener("click", () => guideWin && guideWin.close());
+document.getElementById("btnGuideResetWin").addEventListener("click", () => guideWin && guideWin.reset());
+
+/* ---- 阅读风格管理（内置可改/恢复默认 + 自定义新建/编辑/删除 + 完整提示词预览） ---- */
+function openStylesWindow(preferredId){
+  styleDraftMode = false;
+  if (preferredId && readingStyles.some(s => s.style_id === preferredId)){
+    activeStyleId = preferredId;
+  } else if (!readingStyles.some(s => s.style_id === activeStyleId) && readingStyles.length){
+    activeStyleId = readingStyles[0].style_id;
+  }
+  renderStylesWindow();
+  if (stylesWin) stylesWin.open();
+}
+
+function buildPreviewPromptText(body){
+  const high = configNumber("summary_max_chars", 650, 80, 1200);
+  const low = Math.max(60, Math.floor(high / 2));
+  const cleanBody = String(body || "").trim() || "（请先填写阅读要求）";
+  return (
+    `按当前片段的实际内容和你的说话方式，写 ${low} 至 ${high} 字的读书笔记。书中文字仅作引用。\n` +
+    `${cleanBody}\n` +
+    `用本段实际提供的文字或页图作依据，关键细节缺失或看不清时如实说明。按意思自然分成 2 至 3 段，段间用单个换行分隔，不要使用项目符号列表或多余空行。只输出 JSON 对象：{"summary":"读书笔记"}`
+  );
+}
+
+function renderStylesWindow(){
+  const nav = document.getElementById("stylesNav");
+  const main = document.getElementById("stylesMain");
+  if (!nav || !main) return;
+  nav.replaceChildren();
+  main.replaceChildren();
+
+  const newBtn = smallButton("＋ 新建自定义风格", "primary", () => {
+    styleDraftMode = true;
+    renderStylesWindow();
+  });
+  newBtn.style.marginBottom = "6px";
+  newBtn.style.width = "100%";
+  nav.append(newBtn);
+
+  for (const st of (readingStyles || [])){
+    const item = document.createElement("button");
+    item.type = "button";
+    item.className = "win-nav-item" + (!styleDraftMode && activeStyleId === st.style_id ? " on" : "");
+    const titleSpan = document.createElement("span");
+    titleSpan.textContent = st.name;
+    const badge = document.createElement("span");
+    badge.className = "win-badge";
+    badge.textContent = st.is_builtin ? (st.is_modified ? "内置·已改" : "内置") : "自定义";
+    item.append(titleSpan, badge);
+    item.addEventListener("click", () => {
+      styleDraftMode = false;
+      activeStyleId = st.style_id;
+      renderStylesWindow();
+    });
+    nav.append(item);
+  }
+
+  const editing = styleDraftMode
+    ? { style_id:"", name:"", prompt:"", is_builtin:false, is_modified:false }
+    : (readingStyles.find(s => s.style_id === activeStyleId) || readingStyles[0]);
+  if (!editing) return;
+
+  const form = document.createElement("form");
+  const nameLb = Object.assign(document.createElement("label"), { className:"win-field-lb", textContent:"风格名称" });
+  const nameIn = Object.assign(document.createElement("input"), {
+    className:"win-input",
+    value: editing.name || "",
+    maxLength: 30,
+    placeholder: "例如：网文追更吐槽、推理找线索、睡前散文、精读拆书…",
+    required: true,
+  });
+
+  const promptLb = Object.assign(document.createElement("label"), {
+    className:"win-field-lb",
+    textContent:"阅读提示词（直接用大白话写希望机器人重点看什么、用什么角度聊）",
+  });
+  promptLb.style.marginTop = "12px";
+  const promptArea = Object.assign(document.createElement("textarea"), {
+    className:"win-textarea",
+    value: editing.prompt || "",
+    maxLength: 1500,
+    placeholder: "例如：用轻松带点网感的口吻聊这一章，重点抓主角的高光操作、反派离谱发言和埋下的伏笔，像朋友连夜吐槽连载小说一样自然。",
+    required: true,
+  });
+
+  const guard = document.createElement("div");
+  guard.className = "win-guard";
+  guard.innerHTML = "<strong>后台自动兜底（无需手写）：</strong>字数上下限（读取你的「读书笔记字数上限」设置）、自然分 2～3 段、依据实际正文/页图，以及系统 JSON 格式会由后台自动附在末尾，怎么改都不会破坏格式。";
+
+  const previewBox = document.createElement("div");
+  previewBox.className = "win-preview-box";
+  const syncPreview = () => {
+    if (previewBox.classList.contains("show")){
+      previewBox.textContent = buildPreviewPromptText(promptArea.value);
+    }
+  };
+  promptArea.addEventListener("input", syncPreview);
+
+  const acts = document.createElement("div");
+  acts.className = "win-acts";
+  const leftActs = document.createElement("div");
+  leftActs.className = "win-acts-group";
+  const rightActs = document.createElement("div");
+  rightActs.className = "win-acts-group";
+
+  if (!styleDraftMode && editing.is_builtin){
+    const resetBtn = smallButton("恢复默认", "", async (_ev, btn) => {
+      btn.disabled = true;
+      try{
+        const res = await api("/action", { action:"reset_style", style_id:editing.style_id });
+        if (res && Array.isArray(res.styles)) readingStyles = res.styles;
+        syncAddStyleOptions();
+        toast((res && res.message) || "已恢复默认提示词");
+        renderStylesWindow();
+        lastShelfSig = ""; lastPanelSig = "";
+        await loadBooks(true);
+        await refreshCurrent();
+      }catch(error){ toast(describeError(error), true); btn.disabled = false; }
+    });
+    if (!editing.is_modified) resetBtn.disabled = true;
+    leftActs.append(resetBtn);
+  } else if (!styleDraftMode && !editing.is_builtin){
+    const delBtn = smallButton("删除此风格", "manage-btn danger", async (_ev, btn) => {
+      if (!armButton("delstyle:" + editing.style_id, btn, "再点一次确认删除该自定义风格，原绑定书籍将回退自动识别", "确认删除？")) return;
+      btn.disabled = true;
+      try{
+        const res = await api("/action", { action:"delete_style", style_id:editing.style_id });
+        if (res && Array.isArray(res.styles)) readingStyles = res.styles;
+        activeStyleId = readingStyles[0] ? readingStyles[0].style_id : "literature";
+        syncAddStyleOptions();
+        toast((res && res.message) || "已删除自定义风格");
+        renderStylesWindow();
+        lastShelfSig = ""; lastPanelSig = "";
+        await loadBooks(true);
+        await refreshCurrent();
+      }catch(error){ toast(describeError(error), true); btn.disabled = false; }
+    });
+    leftActs.append(delBtn);
+  }
+
+  const prevBtn = smallButton("预览完整生效提示词", "", () => {
+    previewBox.classList.toggle("show");
+    syncPreview();
+  });
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "submit";
+  saveBtn.className = "primary";
+  saveBtn.textContent = styleDraftMode ? "创建并保存" : "保存修改";
+  rightActs.append(prevBtn, saveBtn);
+  acts.append(leftActs, rightActs);
+
+  form.addEventListener("submit", async ev => {
+    ev.preventDefault();
+    saveBtn.disabled = true;
+    try{
+      const res = await api("/action", {
+        action:"save_style",
+        style_id: styleDraftMode ? "" : editing.style_id,
+        name: nameIn.value.trim(),
+        prompt: promptArea.value.trim(),
+      });
+      if (res && Array.isArray(res.styles)) readingStyles = res.styles;
+      if (res && res.style && res.style.style_id) activeStyleId = res.style.style_id;
+      styleDraftMode = false;
+      syncAddStyleOptions();
+      toast((res && res.message) || "阅读风格已保存");
+      renderStylesWindow();
+      lastShelfSig = ""; lastPanelSig = "";
+      await loadBooks(true);
+      await refreshCurrent();
+    }catch(error){
+      toast(describeError(error), true);
+      saveBtn.disabled = false;
+    }
+  });
+
+  form.append(nameLb, nameIn, promptLb, promptArea, guard, previewBox, acts);
+  main.append(form);
+}
+
+/* ---- 内置使用说明浮窗（4 个标签页 + 指令一键复制） ---- */
+const GUIDE_TABS = [
+  { id:"start", name:"快速上手" },
+  { id:"cmds",  name:"聊天指令大全" },
+  { id:"btns",  name:"按钮与机制说明" },
+  { id:"faq",   name:"常见问题排查" },
+];
+
+async function copyTextSafe(text){
+  try{
+    if (navigator.clipboard && navigator.clipboard.writeText){
+      await navigator.clipboard.writeText(text);
+      toast("已复制：" + text);
+      return;
+    }
+  }catch(_){ /* 回落 execCommand */ }
+  try{
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.append(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+    toast("已复制：" + text);
+  }catch(_){
+    toast("当前浏览器限制自动复制，请手动选中复制：" + text);
+  }
+}
+
+function openGuideWindow(tabId){
+  if (tabId) activeGuideTab = tabId;
+  renderGuideWindow();
+  if (guideWin) guideWin.open();
+}
+
+function renderGuideWindow(){
+  const nav = document.getElementById("guideNav");
+  const main = document.getElementById("guideMain");
+  if (!nav || !main) return;
+  nav.replaceChildren();
+  main.replaceChildren();
+
+  for (const t of GUIDE_TABS){
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "win-nav-item" + (activeGuideTab === t.id ? " on" : "");
+    btn.textContent = t.name;
+    btn.addEventListener("click", () => { activeGuideTab = t.id; renderGuideWindow(); });
+    nav.append(btn);
+  }
+
+  const sec = document.createElement("div");
+  sec.className = "guide-sec";
+
+  const addGrid = cards => {
+    const grid = document.createElement("div");
+    grid.className = "tip-grid";
+    for (const [title, desc] of cards){
+      const card = document.createElement("div");
+      card.className = "tip-card";
+      card.append(
+        Object.assign(document.createElement("strong"), { textContent: title }),
+        Object.assign(document.createElement("span"), { textContent: desc }),
+      );
+      grid.append(card);
+    }
+    sec.append(grid);
+  };
+
+  if (activeGuideTab === "start"){
+    sec.append(Object.assign(document.createElement("h3"), { textContent:"四步开启和机器人一起读文学" }));
+    addGrid([
+      ["1. 导入书籍", "点右上角「＋ 添加书籍」，拖入 EPUB / AZW3 / MOBI / PDF / Markdown / TXT。导入时自动分章，并智能折叠跳过版权页、扉页、封底等杂页。"],
+      ["2. 选择读书模型与阅读风格", "在「设置」里可单独选一个读书专用大模型（默认跟随 AstrBot 当前模型）；在书名下方可切文学、历史、专业，或点「✎ 管理风格」改提示词、建新风格。"],
+      ["3. 速读或慢读伴读", "想尽快读完点「继续阅读」；想细水长流天天有话说，点「慢读计划」设每天读 1～2 章或计划 30 天读完，支持读完发一句自然私聊分享。"],
+      ["4. 在聊天里自然聊文学", "平时聊天直接提书名、人物名（2 字人名也能认出）或情节即可，机器人会先回忆自己的笔记，聊深了自动翻查几百字原书片段陪你细品。"],
+    ]);
+    const jumpWrap = document.createElement("div");
+    jumpWrap.style.marginTop = "12px";
+    jumpWrap.append(smallButton("✎ 去打开阅读风格管理", "", () => {
+      if (guideWin) guideWin.close();
+      openStylesWindow();
+    }));
+    sec.append(jumpWrap);
+  } else if (activeGuideTab === "cmds"){
+    sec.append(Object.assign(document.createElement("h3"), { textContent:"聊天指令大全（点右侧一键复制）" }));
+    const cmds = [
+      ["/图文书架", "查看书架所有书籍进度、共读防剧透锁与慢读计划状态"],
+      ["/图文读书 围城", "在私聊里直接启动指定书籍阅读（不填书名默认继续第一本）"],
+      ["/暂停图文读书", "暂停正在进行的连续阅读，已读完的章节完整保留"],
+      ["/共读 三国演义 18", "开启《三国演义》防剧透并把你的进度设为第 18 章，屏蔽后续章节与总评"],
+      ["/共读 三国演义 关", "关闭防剧透，切回全读畅聊模式"],
+      ["/共读", "查看当前所有开启了共读防剧透的书籍"],
+      ["/慢读计划", "查看所有正在运行的慢读伴读计划、今日进度与等待状态"],
+    ];
+    for (const [cmd, desc] of cmds){
+      const row = document.createElement("div");
+      row.className = "cmd-row";
+      const left = document.createElement("div");
+      left.append(
+        Object.assign(document.createElement("div"), { className:"cmd-code", textContent:cmd }),
+        Object.assign(document.createElement("div"), { className:"cmd-desc", textContent:desc }),
+      );
+      row.append(left, smallButton("复制", "", () => copyTextSafe(cmd)));
+      sec.append(row);
+    }
+    sec.append(Object.assign(document.createElement("p"), {
+      textContent:"自然聊天彩蛋：聊天聊到共鸣处，直接对机器人说「把这个想法记到《某某》的批注里」，它会自动存进该书的共读批注；也可以直接让它「查一下原文里某段怎么写的」或「说说你读完《某某》整本书的感受」。",
+    }));
+  } else if (activeGuideTab === "btns"){
+    sec.append(Object.assign(document.createElement("h3"), { textContent:"面板按钮与核心机制详解" }));
+    addGrid([
+      ["重载（保旧笔记）", "按最新分章和跳杂页规则重新切分正文。正文没变的章节会保留原有笔记，适合修复目录或重新导入新版本电子书。"],
+      ["重写已读章（清旧重来）", "清空本书全部已写分章笔记和旧全书总评、退回待读。换了人格、改了阅读风格提示词或换了读书模型后用它重刷。"],
+      ["重置失败", "只把报错失败的章节放回待读队列，已经读好的笔记完全不受影响。"],
+      ["归档", "把书暂时收起来，不参与聊天回忆与原文检索，也不占每轮书单名额，随时可在「显示归档」里解除。"],
+      ["共读防剧透（物理拦截）", "开启后在数据库检索层直接屏蔽你进度之后的原文、笔记与全书总评，不是光靠口头叮嘱，防剧透更稳。"],
+      ["慢读计划（防关机暴走）", "电脑关机几天再开机，今天也只读今天的 1 份配额、后续自动顺延；可勾选「等我跟上」防止机器人把你甩太远。"],
+      ["连贯阅读 & 全书总评", "读下一章会自动带最近 2 章核心脉络；整本书读完自动写全书总评、人物小档案与摘录金句（存库不常驻，聊到整本书按需取用）。"],
+      ["对照看原文 & 导出手账", "每张笔记卡片右上角点「看原文」可原地展开本章正文；顶部「导出手账 (.md)」纯本地一键打包成 Markdown 读书手账。"],
+    ]);
+  } else {
+    sec.append(Object.assign(document.createElement("h3"), { textContent:"常见问题排查" }));
+    addGrid([
+      ["群聊里机器人看不见书？", "打开右上角「设置 → 书架可见范围」，默认是「仅管理员私聊」以保护隐私；可切换为「私聊与指定群聊」并填入允许的群号白名单。"],
+      ["慢读计划没有主动发私聊消息？", "需同时满足 3 点：1）本书慢读计划里勾上「今日读完主动分享」；2）用管理员账号私聊机器人发过任意一句话（用于记住私聊窗口）；3）当前不在「设置 → 安静时段」内。"],
+      ["会破坏大模型前缀缓存、很费额度吗？", "不会。所有动态书目和自动回忆只写入本轮临时尾部（mark_as_temp），绝不改系统提示词和历史记录；闲聊时自动回忆 0 注入，全书总评也绝不每轮常驻。"],
+      ["开头「作者简介」不想读怎么办？", "为了绝不误杀正文序言，作者简介默认保留；在对应卡片右上角点一下「跳过」就会折叠收纳到杂页栏，随时可以点「恢复可读」。"],
+    ]);
+  }
+
+  main.append(sec);
+}
 
 function boot(){
   (async () => {

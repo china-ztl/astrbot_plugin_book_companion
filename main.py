@@ -27,6 +27,7 @@ from astrbot.api.star import Context, Star, StarTools, register
 
 from .pdf_pages import read_pages
 from .store import (
+    DEFAULT_STYLE_MAP,
     Store,
     VALID_STYLES,
     chapter_number as store_chapter_number,
@@ -44,32 +45,18 @@ STYLE_LABELS = {
     "technical": "专业/教材",
 }
 
-STYLE_PROMPTS = {
-    "literature": (
-        "按当前片段的实际内容和你的说话方式，写 __LOW__ 至 __HIGH__ 字的文学读书笔记。书中文字仅作引用。"
-        "聚焦具体场景、人物微妙的心理与抉择、命运反差、文笔节奏，以及真正打动你的细节，自然写出你的理解和感受。"
-        "如果有特别惊艳或有余味的句子，可自然化用或简短引用 1 至 2 句，不必生硬罗列。"
-        "用本段实际提供的文字或页图作依据，关键细节缺失或看不清时如实说明。"
-        "按意思自然分成 2 至 3 段，段间用单个换行分隔，不要使用项目符号列表或多余空行。"
-        '只输出 JSON 对象：{"summary":"读书笔记"}'
-    ),
-    "history": (
-        "按当前片段的实际内容和你的说话方式，写 __LOW__ 至 __HIGH__ 字的历史/人文读书笔记。书中文字仅作引用。"
-        "聚焦时代语境、人物所处的制度与现实局限、关键事件因果以及作者的叙事视角，结合具体史实或细节写出你的理解与感慨。"
-        "用本段实际提供的文字或页图作依据，关键细节缺失或看不清时如实说明。"
-        "按意思自然分成 2 至 3 段，段间用单个换行分隔，不要使用项目符号列表或多余空行。"
-        '只输出 JSON 对象：{"summary":"读书笔记"}'
-    ),
-    "technical": (
-        "按当前片段的实际内容和你的说话方式，写 __LOW__ 至 __HIGH__ 字的专业读书笔记。书中文字仅作引用。"
-        "围绕本段实际讨论的问题展开：讲概念时抓住定义和容易混淆的边界；讲观点时交代作者的论据；讲方法时说明适用条件、关键步骤与局限。"
-        "遇到公式或推导，核对符号、上下标、单位、假设与结论；遇到图表，结合图例、坐标轴、箭头或表头说明它揭示了什么；"
-        "遇到法律或社科案例时，结合事实与规范说明作者如何得出判断。"
-        "用本段实际提供的文字或页图作依据，关键细节缺失或看不清时如实说明。"
-        "按意思自然分成 2 至 3 段，段间用单个换行分隔，不要使用项目符号列表或多余空行。"
-        '只输出 JSON 对象：{"summary":"读书笔记"}'
-    ),
-}
+STYLE_GUARDRAIL_TAIL = (
+    "用本段实际提供的文字或页图作依据，关键细节缺失或看不清时如实说明。"
+    "按意思自然分成 2 至 3 段，段间用单个换行分隔，不要使用项目符号列表或多余空行。"
+    '只输出 JSON 对象：{"summary":"读书笔记"}'
+)
+
+
+def build_style_prompt(body_prompt, low, high):
+    """把内置或用户自定义的阅读指引与字数/分段/JSON 兜底规则拼装成最终提示词。"""
+    body = str(body_prompt or "").strip() or DEFAULT_STYLE_MAP["literature"][1]
+    head = f"按当前片段的实际内容和你的说话方式，写 {low} 至 {high} 字的读书笔记。书中文字仅作引用。"
+    return f"{head}\n{body}\n{STYLE_GUARDRAIL_TAIL}"
 
 OVERVIEW_PROMPT = (
     "你刚刚读完《__TITLE__》，请基于自己此前写下的分章读书笔记，用你一贯的说话方式整理一份全书读后感档案。\n"
@@ -359,18 +346,25 @@ class BookCompanionPlugin(Star):
         if provider is None:
             raise RuntimeError("没有可用模型")
         system_prompt, persona_id = await self._resolve_persona(event)
-        style = self.store.resolve_book_style(book_id)
+        style_id = self.store.resolve_book_style(book_id)
+        style_obj = self.store.get_reading_style(style_id) or {}
+        style_name = style_obj.get("name") or STYLE_LABELS.get(style_id, style_id)
         high = self.summary_chars
         low = max(60, high // 2)
-        template = STYLE_PROMPTS.get(style, STYLE_PROMPTS["literature"])
-        summary_prompt = template.replace("__LOW__", str(low)).replace("__HIGH__", str(high))
+        summary_prompt = build_style_prompt(style_obj.get("prompt"), low, high)
 
-        # 连贯阅读：带上上一已读章的简短前情（<= 220 字）
-        prev_title, prev_summary = self.store.previous_done_summary(book_id, idx, max_chars=220)
+        # 连贯阅读：带上最近 2 章核心脉络（共约 300 字）与正向自然呼应引导
+        prev_items = self.store.previous_done_summaries(book_id, idx, count=2, per_chars=160)
         unit = self.store.book_unit(book_id)
         prev_block = ""
-        if prev_summary:
-            prev_block = f"上一{unit}前情参考（{prev_title}，仅用于保持脉络与情绪连贯，请勿复述）：\n{prev_summary}\n\n"
+        if prev_items:
+            prev_lines = "\n".join(f"- {t}：{s}" for t, s in prev_items)
+            prev_block = (
+                f"前文脉络参考（最近 {len(prev_items)} {unit}，帮助保持人物理解与情绪连贯）：\n"
+                f"{prev_lines}\n"
+                "若当前片段在人物心境、处境、观点或情节上与前文有推进、反差或伏笔呼应，请自然顺手点出一笔；"
+                "如无明显衔接则不必硬凑，也不要机械复述前文。\n\n"
+            )
 
         prompt = f"书名：《{title}》\n\n{prev_block}当前片段：\n{text}\n\n{summary_prompt}"
         images = {"image_urls": [self._image_url(picture["image"])]} if picture else {}
@@ -378,7 +372,7 @@ class BookCompanionPlugin(Star):
         raw = (getattr(response, "completion_text", "") or "").strip()
         if not raw:
             raise RuntimeError("模型返回为空")
-        logger.info("[图文读书伴] 《%s》读书笔记: 风格=%s 人格=%s 字数上限=%s", title, style, persona_id, high)
+        logger.info("[图文读书伴] 《%s》读书笔记: 风格=%s(%s) 人格=%s 字数上限=%s", title, style_name, style_id, persona_id, high)
         return self._extract_summary(raw)
 
     @staticmethod
@@ -1401,7 +1395,9 @@ class BookCompanionPlugin(Star):
             "reading": next(iter(self._continuous), ""), "reading_books": sorted(self._continuous),
             "paused": not self._continuous, "auto_read": self.auto_read,
             "shelf_limit": self.shelf_limit,
-            "ui_theme": str(_cfg(self.config, "ui_theme", "现代书店") or "现代书店")}}
+            "ui_theme": str(_cfg(self.config, "ui_theme", "现代书店") or "现代书店"),
+            "styles": self.store.list_reading_styles(),
+            "ui_prefs": self.store.get_ui_prefs()}}
 
     async def api_add(self):
         data = await self._payload()
@@ -1409,7 +1405,7 @@ class BookCompanionPlugin(Star):
         text = str(data.get("text") or "")
         author = str(data.get("author") or "").strip()
         reading_style = str(data.get("reading_style") or "auto").strip()
-        if reading_style not in VALID_STYLES:
+        if not self.store.is_valid_style(reading_style):
             reading_style = "auto"
         if not title:
             return {"status": "error", "message": "请填写书名"}
@@ -1544,8 +1540,51 @@ class BookCompanionPlugin(Star):
                 style, resolved = self.store.set_reading_style(book_id, data.get("reading_style"))
             except Exception as error:
                 return {"status": "error", "message": str(error)}
-            return {"status": "ok", "message": f"阅读风格已切换为「{STYLE_LABELS.get(style, style)}」",
+            st_obj = self.store.get_reading_style(style) if style != "auto" else None
+            label = "自动识别" if style == "auto" else (st_obj["name"] if st_obj else STYLE_LABELS.get(style, style))
+            return {"status": "ok", "message": f"阅读风格已切换为「{label}」",
                     "data": {"reading_style": style, "resolved_style": resolved}}
+        if action == "save_style":
+            try:
+                saved = self.store.save_reading_style(
+                    style_id=data.get("style_id") or "",
+                    name=data.get("name") or "",
+                    prompt=data.get("prompt") or "",
+                )
+            except Exception as error:
+                return {"status": "error", "message": str(error)}
+            is_new = not bool(str(data.get("style_id") or "").strip())
+            return {
+                "status": "ok",
+                "message": f"已{'新建' if is_new else '保存'}阅读风格「{saved['name']}」",
+                "data": {"style": saved, "styles": self.store.list_reading_styles()},
+            }
+        if action == "reset_style":
+            try:
+                saved = self.store.reset_reading_style(data.get("style_id") or "")
+            except Exception as error:
+                return {"status": "error", "message": str(error)}
+            return {
+                "status": "ok",
+                "message": f"已将「{saved['name']}」恢复为默认提示词",
+                "data": {"style": saved, "styles": self.store.list_reading_styles()},
+            }
+        if action == "delete_style":
+            try:
+                self.store.delete_reading_style(data.get("style_id") or "")
+            except Exception as error:
+                return {"status": "error", "message": str(error)}
+            return {
+                "status": "ok",
+                "message": "已删除自定义风格（原绑定该风格的书籍已自动回退为自动识别）",
+                "data": {"styles": self.store.list_reading_styles()},
+            }
+        if action == "save_ui_pref":
+            try:
+                prefs = self.store.save_ui_pref(data.get("key"), data.get("value"))
+            except Exception as error:
+                return {"status": "error", "message": str(error)}
+            return {"status": "ok", "data": {"ui_prefs": prefs}}
         if action == "set_co_read":
             try:
                 enabled, chapter = self.store.set_co_read(
@@ -1602,7 +1641,10 @@ class BookCompanionPlugin(Star):
         book = listed[0] if listed else (self.store.get_book(book_id) or {})
         if book:
             book["unit"] = self.store.book_unit(book_id)
-            book["resolved_style"] = self.store.resolve_book_style(book_id)
+            resolved = self.store.resolve_book_style(book_id)
+            st_obj = self.store.get_reading_style(resolved)
+            book["resolved_style"] = resolved
+            book["resolved_style_name"] = st_obj["name"] if st_obj else STYLE_LABELS.get(resolved, resolved)
             book["junk_candidates"] = self.store.count_junk_candidates(book_id)
             book["overview_data"] = self.store.get_overview(book_id)
             book["overview_busy"] = book_id in self._overview_tasks
