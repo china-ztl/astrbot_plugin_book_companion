@@ -232,6 +232,28 @@ button.ghost.danger:hover{
   background:var(--danger-bg);
   color:var(--danger);
 }
+button.manage-btn{
+  background:var(--surface-2);
+  border-color:var(--line);
+  color:var(--ink-soft);
+  padding:6px 12px;
+  font-size:13.5px;
+}
+button.manage-btn:hover{
+  background:var(--surface-hover);
+  border-color:var(--line-strong);
+  color:var(--ink);
+}
+button.manage-btn.danger{
+  background:var(--danger-bg);
+  border-color:var(--danger-line);
+  color:var(--danger);
+}
+button.manage-btn.danger:hover{
+  background:color-mix(in srgb,var(--danger-bg) 82%,var(--danger) 10%);
+  border-color:var(--danger);
+  color:var(--danger);
+}
 button.armed{
   background:var(--danger) !important;
   border-color:var(--danger) !important;
@@ -239,15 +261,49 @@ button.armed{
 }
 button:disabled{opacity:.48;cursor:not-allowed}
 
-/* ---- 主体布局 ---- */
+/* ---- 主体布局：宽屏左右独立滚动，窄屏上下自然流 ---- */
 main{
   display:grid;
   grid-template-columns:306px minmax(0,1fr);
   gap:20px;
   padding:20px 24px 36px;
   align-items:start;
-  max-width:1420px;
+  max-width:1480px;
   margin:0 auto;
+}
+@media(min-width:861px){
+  html,body{height:100%}
+  body{display:flex;flex-direction:column;overflow:hidden}
+  #diag,header{flex:none}
+  main{
+    flex:1;
+    min-height:0;
+    overflow:hidden;
+    width:100%;
+    padding:18px 24px;
+    align-items:stretch;
+  }
+  .shelf{
+    height:100%;
+    overflow-y:auto;
+    padding:2px 6px 14px 2px;
+    scrollbar-width:thin;
+    scrollbar-color:var(--line-strong) transparent;
+  }
+  .panel{
+    height:100%;
+    overflow-y:auto;
+    min-height:0;
+    scrollbar-width:thin;
+    scrollbar-color:var(--line-strong) transparent;
+  }
+  .shelf::-webkit-scrollbar,.panel::-webkit-scrollbar{width:7px;height:7px}
+  .shelf::-webkit-scrollbar-track,.panel::-webkit-scrollbar-track{background:transparent}
+  .shelf::-webkit-scrollbar-thumb,.panel::-webkit-scrollbar-thumb{
+    background:var(--line-strong);
+    border-radius:999px;
+  }
+  .shelf::-webkit-scrollbar-thumb:hover,.panel::-webkit-scrollbar-thumb:hover{background:var(--muted)}
 }
 @media(max-width:860px){
   main{grid-template-columns:1fr;padding:14px 14px 28px}
@@ -441,11 +497,11 @@ html[data-theme="xuanzhi"] .tag.done{
 }
 .book-header .bar{margin-top:10px;height:5px}
 
-/* 分组操作栏：左边阅读区 | 细竖线 | 右边弱化的管理区 */
+/* 分组操作栏：左边阅读区 | 细竖线 | 右边低饱和度管理区 */
 .toolbar{
   display:flex;
   align-items:center;
-  gap:6px;
+  gap:8px;
   flex-wrap:wrap;
   margin-top:14px;
 }
@@ -455,12 +511,12 @@ html[data-theme="xuanzhi"] .tag.done{
   gap:7px;
   flex-wrap:wrap;
 }
-.toolbar-group.manage{gap:3px}
+.toolbar-group.manage{gap:7px}
 .toolbar-sep{
   width:1px;
-  height:18px;
+  height:20px;
   background:var(--line-strong);
-  margin:0 8px;
+  margin:0 6px;
   flex:none;
 }
 @media(max-width:640px){.toolbar-sep{display:none}}
@@ -536,14 +592,83 @@ mark.hl{
   border-radius:3px;
 }
 
-/* 方案 C：纯粹舒适的读书笔记批注流 */
-.chunks-summary{
-  color:var(--muted);
-  font-size:12.5px;
+/* 读书笔记区：顶部状态 + 分页器 + 统一缩进段落 */
+.chunks-bar{
   margin:18px 0 12px;
   display:flex;
   align-items:center;
+  justify-content:space-between;
   gap:10px;
+  flex-wrap:wrap;
+}
+.chunks-summary{
+  color:var(--muted);
+  font-size:12.5px;
+  display:flex;
+  align-items:center;
+  gap:10px;
+}
+.pager{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+  font-size:12.5px;
+  color:var(--muted);
+}
+.pager button{
+  padding:4px 10px;
+  font-size:12.5px;
+  border-radius:7px;
+  background:var(--surface-2);
+  border-color:var(--line);
+  color:var(--ink-soft);
+}
+.pager button:hover:not(:disabled){
+  background:var(--surface-hover);
+  border-color:var(--line-strong);
+  color:var(--accent);
+}
+.pager select{
+  font:12.5px/1.4 var(--font-sans);
+  padding:4px 8px;
+  border:1px solid var(--line);
+  border-radius:7px;
+  background:var(--surface);
+  color:var(--ink);
+  cursor:pointer;
+  outline:none;
+  max-width:190px;
+}
+.pager select:focus{
+  border-color:var(--accent);
+  box-shadow:0 0 0 2px var(--accent-soft);
+}
+.pager-info{
+  font-size:12px;
+  color:var(--muted);
+}
+.pager-bottom{
+  margin-top:16px;
+  padding-top:12px;
+  border-top:1px solid var(--line);
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+}
+.shelf-pager{
+  margin-top:4px;
+  padding:8px 10px;
+  border-radius:var(--radius-card);
+  background:var(--surface);
+  border:1px solid var(--line);
+  justify-content:space-between;
+}
+.shelf-pager .pager-info{
+  font-size:12px;
+  color:var(--ink-soft);
 }
 .chunks-list{display:flex;flex-direction:column;gap:12px}
 .chunk{
@@ -575,13 +700,25 @@ mark.hl{
 }
 .chunk.pending .head-title{color:var(--muted);font-weight:500}
 .chunk .sum{
-  margin:8px 0 0;
-  white-space:pre-wrap;
+  margin:9px 0 0;
+}
+.chunk .sum-p{
+  margin:0 0 0.65em;
+  text-indent:2em;
   line-height:1.85;
   font-size:14.5px;
   color:var(--ink-soft);
+  text-align:justify;
+  word-break:break-word;
 }
-.chunk.pending .sum{color:var(--muted);font-style:italic;font-size:13px}
+.chunk .sum-p:last-child{margin-bottom:0}
+.chunk .sum-empty{
+  margin:0;
+  line-height:1.75;
+  color:var(--muted);
+  font-style:italic;
+  font-size:13px;
+}
 .chunk .err{
   color:var(--danger);
   font-size:12.5px;
@@ -782,7 +919,7 @@ dialog::backdrop{
       <span>· 电子书按目录分章，Markdown 按标题分章，TXT 识别章回/讲/篇及序跋，无章界时按篇幅分段。</span>
       <span>· PDF 每次最多导入 1000 页，阅读原页需要支持图片的模型。</span>
     </div>
-    <textarea id="fText" placeholder="也可以直接把正文粘贴到这里，会自动按章节或段落切块。"></textarea>
+    <textarea id="fText" placeholder="也可以直接把正文粘贴到这里，会自动按章节或篇幅划分。"></textarea>
     <p class="hint" id="fCount">0 字</p>
     <footer>
       <button type="button" id="btnCancel">取消</button>
@@ -794,7 +931,7 @@ dialog::backdrop{
 <dialog id="reloadDlg">
   <form class="dlg" id="reloadForm">
     <h3 id="reloadTitle"></h3>
-    <p>按当前规则重新划分正文。正文完全相同的块保留笔记和进度，改变的块需要重新阅读。正在阅读的书会先暂停。</p>
+    <p>按当前规则重新划分正文。内容完全相同的章节/段落会保留原笔记和进度，有变动的需要重新阅读。正在阅读的书会先暂停。</p>
     <div id="reloadFileLabel">
       <div class="dropzone" id="reloadDropzone">
         <input type="file" id="reloadFile" accept=".epub,.azw3,.mobi,.md,.txt">
@@ -873,8 +1010,12 @@ const SPINE_PALETTE = [
   "#2f5d62", "#9e3e2f", "#4d7054", "#3b5f82",
   "#a3743b", "#6b5478", "#586d7a", "#8f5348"
 ];
+const NOTE_PAGE_SIZE = 20;
+const SHELF_PAGE_SIZE = 12;
 
 let books = [], current = null, pollTimer = null;
+let shelfPage = 1;
+const bookPages = new Map();
 let showArchived = false;   /* 归档分组默认收起 */
 let lastState = null;       /* 最近一次 /books 返回，重绘时沿用顶栏状态 */
 let bridge = null;          /* AstrBot 页面桥：走 postMessage，不受 iframe 沙箱限制 */
@@ -1045,6 +1186,22 @@ function statusLabel(st){
 function statusClass(st){
   return st === "reading" ? "reading" : st === "done" ? "done" : st === "failed" ? "failed" : "";
 }
+function bookUnit(book, chunks){
+  if (book && (book.unit === "页" || book.unit === "章" || book.unit === "段")) return book.unit;
+  if (book && String(book.source_format || "").toLowerCase() === "pdf") return "页";
+  if (Array.isArray(chunks) && chunks.length){
+    if (chunks.some(c => c && c.page)) return "页";
+    if (chunks.some(c => c && c.chapter_title && !/^第\s*\d+\s*段$/.test(String(c.chapter_title).trim()))) return "章";
+  }
+  return "段";
+}
+function syncShelfPageForBook(bookId){
+  const liveBooks = books.filter(book => !isArchived(book));
+  const idx = liveBooks.findIndex(b => b.book_id === bookId);
+  if (idx >= 0){
+    shelfPage = Math.floor(idx / SHELF_PAGE_SIZE) + 1;
+  }
+}
 
 function smallButton(label, cls, onClick){
   const btn = document.createElement("button");
@@ -1055,10 +1212,65 @@ function smallButton(label, cls, onClick){
   return btn;
 }
 
+function makeNotePager(page, totalPages, totalItems, unit, onChange){
+  const wrap = document.createElement("div");
+  wrap.className = "pager";
+  const prevBtn = smallButton("上一页", "", () => onChange(page - 1));
+  prevBtn.disabled = page <= 1;
+
+  const sel = document.createElement("select");
+  sel.setAttribute("aria-label", "切换读书笔记页码");
+  for (let p = 1; p <= totalPages; p++){
+    const start = (p - 1) * NOTE_PAGE_SIZE + 1;
+    const end = Math.min(totalItems, p * NOTE_PAGE_SIZE);
+    const opt = document.createElement("option");
+    opt.value = String(p);
+    opt.textContent = `第 ${p} 页（${start}–${end} ${unit}）`;
+    if (p === page) opt.selected = true;
+    sel.append(opt);
+  }
+  sel.addEventListener("change", () => onChange(Number(sel.value) || 1));
+
+  const nextBtn = smallButton("下一页", "", () => onChange(page + 1));
+  nextBtn.disabled = page >= totalPages;
+
+  wrap.append(prevBtn, sel, nextBtn);
+  return wrap;
+}
+
+function renderSummaryParagraphs(container, chunk, unit){
+  const raw = String(chunk.summary || "");
+  const paras = raw
+    .split(/\r?\n+/)
+    .map(line => line.replace(/^[\s\u3000]+|[\s\u3000]+$/g, ""))
+    .filter(Boolean);
+  if (paras.length){
+    for (const text of paras){
+      const p = document.createElement("p");
+      p.className = "sum-p";
+      p.textContent = text;
+      container.append(p);
+    }
+    return;
+  }
+  const fallback = chunk.status === "pending"
+    ? `（还没读到这一${unit}）`
+    : chunk.status === "reading"
+      ? "（正在阅读并写笔记…）"
+      : "";
+  if (fallback){
+    const p = document.createElement("p");
+    p.className = "sum-empty";
+    p.textContent = fallback;
+    container.append(p);
+  }
+}
+
 /* ---- 左侧书架：精简书脊卡 ---- */
 function bookCard(book){
   const archived = isArchived(book);
   const color = spineColor(book);
+  const unit = bookUnit(book);
   const card = document.createElement("article");
   card.className = "book" + (archived ? " archived" : "") +
     (current && current.book_id === book.book_id ? " active" : "");
@@ -1092,7 +1304,7 @@ function bookCard(book){
   const meta = document.createElement("div");
   meta.className = "meta";
   meta.append(Object.assign(document.createElement("span"),
-    {textContent: `${(book.done_chars || 0).toLocaleString()} / ${(book.total_chars || 0).toLocaleString()} 字 · ${book.done_count || 0}/${book.chunk_count} 块`}));
+    {textContent: `${(book.done_chars || 0).toLocaleString()} / ${(book.total_chars || 0).toLocaleString()} 字 · ${book.done_count || 0}/${book.chunk_count} ${unit}`}));
   if (book.failed_count > 0 && !archived){
     meta.append(Object.assign(document.createElement("span"),
       {className:"fail-dot", textContent:`· ${book.failed_count} 失败`}));
@@ -1128,7 +1340,7 @@ let lastShelfSig = "";
 let lastPanelSig = "";
 
 function shelfSignature(view){
-  const list = (books || []).map(b => [b.book_id, b.status, b.done_count,
+  const list = (books || []).map(b => [b.book_id, b.status, b.unit || "", b.done_count,
     b.done_chars, b.total_chars, b.chunk_count, b.archived, b.failed_count].join(",")).join("|");
   const reading = (view && view.reading_books ? view.reading_books.join(",") : (view && view.reading) || "");
   return list + "#" + reading + "#" + (view && view.paused ? "1" : "0");
@@ -1138,7 +1350,7 @@ function chunksSignature(data){
   const book = (data && data.book) || {};
   const list = ((data && data.chunks) || [])
     .map(c => [c.idx, c.chapter_title || "", c.status, (c.summary || "").length, c.error || ""].join(",")).join("|");
-  return [book.book_id, book.status, book.archived, book.source_format || "", book.done_chars, book.total_chars, list].join("#");
+  return [book.book_id, book.status, book.archived, book.source_format || "", book.unit || "", book.done_chars, book.total_chars, list].join("#");
 }
 
 function renderShelf(state){
@@ -1193,8 +1405,37 @@ function renderShelfBody(state){
   if (!liveBooks.length){
     shelf.append(Object.assign(document.createElement("p"),
       {className:"shelf-note", textContent:"当前没有在用的书。"}));
+  } else {
+    const totalShelfPages = Math.max(1, Math.ceil(liveBooks.length / SHELF_PAGE_SIZE));
+    if (shelfPage > totalShelfPages) shelfPage = totalShelfPages;
+    if (shelfPage < 1) shelfPage = 1;
+    const startIdx = (shelfPage - 1) * SHELF_PAGE_SIZE;
+    const visibleLive = liveBooks.slice(startIdx, startIdx + SHELF_PAGE_SIZE);
+    for (const book of visibleLive) shelf.append(bookCard(book));
+
+    if (totalShelfPages > 1){
+      const pager = document.createElement("div");
+      pager.className = "pager shelf-pager";
+      const prevBtn = smallButton("上一页", "", () => {
+        if (shelfPage <= 1) return;
+        shelfPage -= 1;
+        renderShelfBody(null);
+        shelf.scrollTop = 0;
+      });
+      prevBtn.disabled = shelfPage <= 1;
+      const info = Object.assign(document.createElement("span"),
+        {className:"pager-info", textContent:`第 ${shelfPage} / ${totalShelfPages} 页`});
+      const nextBtn = smallButton("下一页", "", () => {
+        if (shelfPage >= totalShelfPages) return;
+        shelfPage += 1;
+        renderShelfBody(null);
+        shelf.scrollTop = 0;
+      });
+      nextBtn.disabled = shelfPage >= totalShelfPages;
+      pager.append(prevBtn, info, nextBtn);
+      shelf.append(pager);
+    }
   }
-  for (const book of liveBooks) shelf.append(bookCard(book));
 
   if (showArchived && archivedBooks.length){
     const sec = document.createElement("div");
@@ -1228,25 +1469,35 @@ async function loadBooks(force){
 async function openBook(bookId, silent){
   const listed = books.find(b => b.book_id === bookId);
   current = listed || { book_id: bookId };
-  if (!silent) renderShelf(lastState);
+  if (!silent){
+    syncShelfPageForBook(bookId);
+    renderShelf(lastState);
+  }
   const panel = document.getElementById("panel");
   if (!silent){
     panel.replaceChildren(Object.assign(document.createElement("div"),
       {className:"empty", textContent:"载入中…"}));
   }
-  const data = await api(`/chunks?book_id=${encodeURIComponent(bookId)}&limit=1000`);
+  const data = await api(`/chunks?book_id=${encodeURIComponent(bookId)}&limit=2000`);
   const book = Object.assign({}, listed || {}, data.book || {}, { book_id: bookId });
   if (book.archived === undefined || book.archived === null){
     book.archived = current && current.archived !== undefined ? current.archived : 0;
   }
+  current = book;
   const sig = chunksSignature(Object.assign({}, data, { book }));
   if (silent && sig === lastPanelSig){
     return;
   }
   lastPanelSig = sig;
-  const scrollTop = window.scrollY || (document.scrollingElement && document.scrollingElement.scrollTop) || 0;
+  const prevPanelScroll = panel.scrollTop;
+  const prevDocScroll = window.scrollY || (document.scrollingElement && document.scrollingElement.scrollTop) || 0;
   renderBook(book, data.chunks || []);
-  try{ window.scrollTo(0, scrollTop); }catch(_){ /* 忽略 */ }
+  if (silent){
+    panel.scrollTop = prevPanelScroll;
+    try{ window.scrollTo(0, prevDocScroll); }catch(_){ /* 忽略 */ }
+  } else {
+    panel.scrollTop = 0;
+  }
 }
 
 function openReloadDialog(book){
@@ -1260,11 +1511,12 @@ function openReloadDialog(book){
   reloadDlg.showModal();
 }
 
-/* ---- 右侧详情面板：概览头 + 两组明面按钮 + 搜索高亮 + 纯净批注流 ---- */
+/* ---- 右侧详情面板：概览头 + 两组明面按钮 + 搜索高亮 + 分页批注流 ---- */
 function renderBook(book, chunks){
   const panel = document.getElementById("panel");
   panel.replaceChildren();
 
+  const unit = bookUnit(book, chunks);
   const doneCount = chunks.filter(c => c.status === "done").length;
   const failedCount = chunks.filter(c => c.status === "failed").length;
   const percent = pct(book);
@@ -1296,8 +1548,8 @@ function renderBook(book, chunks){
   const parts = [];
   if (book.author) parts.push("作者：" + book.author);
   parts.push(`已读 ${(book.done_chars || 0).toLocaleString()} / ${(book.total_chars || 0).toLocaleString()} 字（${percent.toFixed(percent >= 100 || percent === 0 ? 0 : 1)}%）`);
-  parts.push(`共 ${chunks.length} 块 · 已读 ${doneCount} 块`);
-  if (failedCount > 0) parts.push(`失败 ${failedCount} 块`);
+  parts.push(`共 ${chunks.length} ${unit} · 已读 ${doneCount} ${unit}`);
+  if (failedCount > 0) parts.push(`失败 ${failedCount} ${unit}`);
   sub.textContent = parts.join(" · ");
   header.append(sub);
 
@@ -1327,7 +1579,7 @@ function renderBook(book, chunks){
     g.append(
       mk("解除归档", "primary", () => archiveBook(book.book_id, false),
         "解除归档后，这本书重新进入对话上下文，也能被检索到"),
-      mk("删除本书", "ghost danger", (event, btn) => removeBook(book.book_id, btn),
+      mk("删除本书", "manage-btn danger", (event, btn) => removeBook(book.book_id, btn),
         "连原文带读书笔记一起删掉，不能恢复。点两下才生效")
     );
     toolbar.append(g);
@@ -1337,31 +1589,31 @@ function renderBook(book, chunks){
     readGroup.className = "toolbar-group";
     readGroup.append(
       mk("继续阅读", "primary", () => act("start", book.book_id, "已开始阅读"),
-        "从下一块没读的开始，按设定间隔自动往下读"),
-      mk("读一块", "", () => act("step", book.book_id, "已读一块"),
-        "只读下一块就停，用来试效果"),
+        `从下一${unit}没读的开始，按设定间隔自动往下读`),
+      mk(`读下一${unit}`, "", () => act("step", book.book_id, `已读一${unit}`),
+        `只读下一${unit}就停，用来试效果`),
       mk("暂停", "", () => act("pause", book.book_id, "已暂停"),
-        "停下自动阅读，已经读好的块保留")
+        `停下自动阅读，已经读好的${unit}保留`)
     );
 
     const sep = document.createElement("span");
     sep.className = "toolbar-sep";
     sep.setAttribute("aria-hidden", "true");
 
-    /* 右组：弱化的管理维护区（含从左侧书架收拢过来的「重载」） */
+    /* 右组：清晰但克制的管理维护区（浅灰底细边框，和左侧阅读主按钮形成层次区分） */
     const manageGroup = document.createElement("div");
     manageGroup.className = "toolbar-group manage";
     manageGroup.append(
-      mk("重载", "ghost", () => openReloadDialog(book),
-        "按当前规则重新划分正文；正文相同的块保留原有笔记和进度"),
-      mk(failedCount > 0 ? `重置失败 (${failedCount})` : "重置失败", "ghost",
+      mk("重载", "manage-btn", () => openReloadDialog(book),
+        `按当前规则重新划分正文；内容相同的${unit}保留原有笔记和进度`),
+      mk(failedCount > 0 ? `重置失败 (${failedCount})` : "重置失败", "manage-btn",
         () => act("reset_failed", book.book_id, "已重置"),
-        "把读失败的块放回待读队列；读完的块不受影响"),
-      mk("重写已读块", "ghost", (event, btn) => resetDone(book.book_id, btn),
+        `把读失败的${unit}放回待读队列；读完的不受影响`),
+      mk(`重写已读${unit}`, "manage-btn", (event, btn) => resetDone(book.book_id, btn),
         "把已经写好的读书笔记全部清空、退回待读，换人格或换模型后用它重刷。点两下才生效"),
-      mk("归档", "ghost", (event, btn) => archiveBook(book.book_id, true, btn),
+      mk("归档", "manage-btn", (event, btn) => archiveBook(book.book_id, true, btn),
         "归档后这本书不再进入对话、也不能被检索，随时可以解除。点两下才生效"),
-      mk("删除本书", "ghost danger", (event, btn) => removeBook(book.book_id, btn),
+      mk("删除本书", "manage-btn danger", (event, btn) => removeBook(book.book_id, btn),
         "连原文带读书笔记一起删掉，不能恢复。点两下才生效")
     );
     toolbar.append(readGroup, sep, manageGroup);
@@ -1376,7 +1628,7 @@ function renderBook(book, chunks){
     panel.append(tip);
   }
 
-  /* 保留原有搜索框，补齐图标、清空按钮与关键词高亮 */
+  /* 原文检索栏（带清空按钮与关键词高亮） */
   const searchWrap = document.createElement("div");
   searchWrap.className = "search-wrap";
   searchWrap.innerHTML = `<svg class="search-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="M13.5 13.5L17 17" stroke-linecap="round"/></svg>`;
@@ -1413,45 +1665,103 @@ function renderBook(book, chunks){
   searchOut.id = "searchOut";
   panel.append(searchOut);
 
-  /* 方案 C：纯粹舒适的读书笔记流（不加额外筛选条与章节下拉） */
+  /* 读书笔记流：每页 20 条，上下双分页器 + 统一首行缩进排版 */
+  const chunksBar = document.createElement("div");
+  chunksBar.className = "chunks-bar";
   const info = document.createElement("div");
   info.className = "chunks-summary";
-  info.textContent = `读书笔记 · 共 ${chunks.length} 块，已读 ${doneCount} 块` +
-    (failedCount > 0 ? `，失败 ${failedCount} 块` : "");
-  panel.append(info);
+  info.textContent = `读书笔记 · 共 ${chunks.length} ${unit}，已读 ${doneCount} ${unit}` +
+    (failedCount > 0 ? `，失败 ${failedCount} ${unit}` : "");
+  const topPagerHost = document.createElement("div");
+  chunksBar.append(info, topPagerHost);
+  panel.append(chunksBar);
 
   const list = document.createElement("div");
   list.className = "chunks-list";
-  for (const chunk of chunks){
-    const box = document.createElement("article");
-    box.className = "chunk" + (chunk.status === "failed" ? " failed" : chunk.status !== "done" && chunk.status !== "reading" ? " pending" : "");
-
-    const head = document.createElement("div");
-    head.className = "head";
-    const headTitle = document.createElement("span");
-    headTitle.className = "head-title";
-    headTitle.textContent = chunk.page ? "PDF 第 " + chunk.page + " 页" : (chunk.chapter_title || "阅读稿第 " + (chunk.idx + 1) + " 块");
-
-    const tag = document.createElement("span");
-    tag.className = "tag " + statusClass(chunk.status);
-    tag.textContent = chunk.status === "done" ? "已读" : statusLabel(chunk.status);
-    head.append(headTitle, tag);
-    box.append(head);
-
-    const sum = document.createElement("p");
-    sum.className = "sum";
-    sum.textContent = chunk.summary || (chunk.status === "pending" ? "（还没读到这一块）" : chunk.status === "reading" ? "（正在阅读并写笔记…）" : "");
-    box.append(sum);
-
-    if (chunk.error){
-      const err = document.createElement("div");
-      err.className = "err";
-      err.textContent = chunk.error;
-      box.append(err);
-    }
-    list.append(box);
-  }
   panel.append(list);
+
+  const bottomPagerHost = document.createElement("div");
+  panel.append(bottomPagerHost);
+
+  const totalPages = Math.max(1, Math.ceil(chunks.length / NOTE_PAGE_SIZE));
+
+  function renderNotesPage(nextPage, shouldScroll){
+    const page = Math.min(totalPages, Math.max(1, nextPage));
+    bookPages.set(book.book_id, page);
+
+    topPagerHost.replaceChildren();
+    bottomPagerHost.replaceChildren();
+    list.replaceChildren();
+
+    if (!chunks.length){
+      list.append(Object.assign(document.createElement("div"),
+        {className:"empty", textContent:"这本书目前没有可读内容。"}));
+      return;
+    }
+
+    const startIdx = (page - 1) * NOTE_PAGE_SIZE;
+    const endIdx = Math.min(chunks.length, startIdx + NOTE_PAGE_SIZE);
+
+    if (totalPages > 1){
+      topPagerHost.append(makeNotePager(page, totalPages, chunks.length, unit, p => renderNotesPage(p, true)));
+    }
+
+    for (const chunk of chunks.slice(startIdx, endIdx)){
+      const box = document.createElement("article");
+      box.className = "chunk" + (chunk.status === "failed" ? " failed" : chunk.status !== "done" && chunk.status !== "reading" ? " pending" : "");
+
+      const head = document.createElement("div");
+      head.className = "head";
+      const headTitle = document.createElement("span");
+      headTitle.className = "head-title";
+      headTitle.textContent = chunk.page
+        ? "PDF 第 " + chunk.page + " 页"
+        : (chunk.chapter_title || `第 ${chunk.idx + 1} ${unit}`);
+
+      const tag = document.createElement("span");
+      tag.className = "tag " + statusClass(chunk.status);
+      tag.textContent = chunk.status === "done" ? "已读" : statusLabel(chunk.status);
+      head.append(headTitle, tag);
+      box.append(head);
+
+      const sum = document.createElement("div");
+      sum.className = "sum";
+      renderSummaryParagraphs(sum, chunk, unit);
+      if (sum.childNodes.length) box.append(sum);
+
+      if (chunk.error){
+        const err = document.createElement("div");
+        err.className = "err";
+        err.textContent = chunk.error;
+        box.append(err);
+      }
+      list.append(box);
+    }
+
+    if (totalPages > 1){
+      const bottomBar = document.createElement("div");
+      bottomBar.className = "pager-bottom";
+      const summary = Object.assign(document.createElement("span"), {
+        className: "pager-info",
+        textContent: `第 ${page} / ${totalPages} 页 · 当前显示第 ${startIdx + 1}–${endIdx} ${unit}（共 ${chunks.length} ${unit}）`,
+      });
+      bottomBar.append(summary, makeNotePager(page, totalPages, chunks.length, unit, p => renderNotesPage(p, true)));
+      bottomPagerHost.append(bottomBar);
+    }
+
+    if (shouldScroll){
+      if (window.innerWidth > 860){
+        const panelRect = panel.getBoundingClientRect();
+        const barRect = chunksBar.getBoundingClientRect();
+        const targetTop = panel.scrollTop + (barRect.top - panelRect.top) - 16;
+        panel.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
+      } else {
+        chunksBar.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }
+  }
+
+  renderNotesPage(bookPages.get(book.book_id) || 1, false);
 }
 
 /* 安全高亮搜索命中的关键词（纯 DOM 文本节点，无 XSS 风险） */
@@ -1553,7 +1863,7 @@ function updateReloadFormatHint(){
   if (previous === "PDF") message = "这本 PDF 已按原页保存，重载会沿用原页。";
   else if (selected && selected === previous) message = "已选择新的 " + selected + " 文件（与上次同格式，允许直接覆盖重载），点击「确认重载」即可更新。";
   else if (selected && !previous) message = "已选择 " + selected + " 文件，点击「确认重载」将用该文件重新分章。";
-  else if (selected) message = "将由原来的 " + previous + " 切换为 " + selected + " 文件重载，正文相同的块会保留原笔记。";
+  else if (selected) message = "将由原来的 " + previous + " 切换为 " + selected + " 文件重载，内容相同的章节/段落会保留原笔记。";
   document.getElementById("reloadFormatHint").textContent = message;
 }
 bindDropzone("reloadDropzone", "reloadFile", /\.(epub|azw3|mobi|md|txt)$/i, setReloadFile);
@@ -1598,6 +1908,7 @@ async function removeBook(bookId, btn){
   try{
     await api("/action", { action: "delete", book_id: bookId });
     toast("已删除");
+    bookPages.delete(bookId);
     current = null;
     document.getElementById("panel").replaceChildren(Object.assign(document.createElement("div"),
       {className:"empty", textContent:"已删除。左选一本书，或添加新书。"}));
@@ -1687,13 +1998,16 @@ async function doSearch(bookId, query, onDone){
     head.className = "search-out-head";
     head.textContent = `找到 ${hits.length} 条相关原文片段`;
     out.append(head);
+    const unit = bookUnit(current);
     for (const hit of hits){
       const box = document.createElement("div");
       box.className = "hit";
       const src = document.createElement("div");
       src.className = "src";
       const titleSpan = document.createElement("strong");
-      titleSpan.textContent = `第 ${hit.idx + 1} 块` + (hit.chapter ? ` · ${hit.chapter}` : "");
+      const numLabel = `第 ${hit.idx + 1} ${unit}`;
+      const chap = String(hit.chapter || "").trim();
+      titleSpan.textContent = chap ? (chap === numLabel ? chap : `${numLabel} · ${chap}`) : numLabel;
       src.append(titleSpan, document.createTextNode(`位置 ${hit.start}–${hit.end} · 命中度 ${hit.score}`));
       const p = document.createElement("p");
       appendHighlightedText(p, String(hit.snippet || ""), trimmed);
@@ -1904,7 +2218,7 @@ document.getElementById("addForm").addEventListener("submit", async event => {
   if (!title){ toast("请填写书名", true); return; }
   if (!file && text.trim().length < 50){ toast("正文太短（至少 50 字）", true); return; }
   const btn = document.getElementById("btnSave");
-  btn.disabled = true; btn.textContent = "切块中…";
+  btn.disabled = true; btn.textContent = "导入中…";
   try{
     const body = {title, text, author};
     if (file && /\.pdf$/i.test(file.name)){
@@ -1920,8 +2234,8 @@ document.getElementById("addForm").addEventListener("submit", async event => {
     }
     const book = await api("/add", body);
     dlg.close();
-    toast(`已添加《${book.title}》${book.chunk_count} 块`);
-    await loadBooks();
+    toast(`已添加《${book.title}》${book.chunk_count} ${bookUnit(book)}`);
+    await loadBooks(true);
     await openBook(book.book_id);
   }catch(error){
     diag("请求失败：" + describeError(error)); toast(describeError(error), true);

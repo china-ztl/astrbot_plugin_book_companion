@@ -84,6 +84,40 @@ def toc_links(archive, items, spine):
     return result
 
 
+def _is_toc_document(body, path):
+    """识别正文流里的目录页（如全书目录、分卷目录）：大量指向其他文件的超链接且几乎没有正文。"""
+    anchors = body.xpath('.//*[local-name()="a"][@href]')
+    internal = []
+    for a in anchors:
+        dest = target(path, a.get("href", ""))
+        if dest and (dest[0] != path or dest[1]):
+            internal.append(a)
+    if len(internal) < 4:
+        return False
+    total_text = "".join("".join(body.itertext()).split())
+    if not total_text:
+        return True
+    link_text = "".join("".join("".join(a.itertext()).split()) for a in internal)
+    heading_text = "".join(
+        "".join("".join(h.itertext()).split())
+        for h in body.xpath('.//*[local-name()="h1" or local-name()="h2" or local-name()="h3"]')
+    )
+    link_ratio = len(link_text) / max(1, len(total_text))
+    non_link_chars = max(0, len(total_text) - len(link_text) - len(heading_text))
+    return link_ratio >= 0.55 or (len(internal) >= 6 and non_link_chars < 120)
+
+
+def _is_pure_link_node(node, path, text):
+    """判断段落/标题节点本身是否只包着一个目录跳转链接，避免把目录行当成正文分章标题。"""
+    if not text:
+        return False
+    anchors = node.xpath('.//*[local-name()="a"][@href]')
+    if not anchors:
+        return False
+    linked = " ".join(label(a) for a in anchors if target(path, a.get("href", ""))).strip()
+    return bool(linked) and linked == text
+
+
 def epub_chapters(content, size=6000):
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
         if sum(i.file_size for i in archive.infolist()) > MAX_EXPANDED:
@@ -97,9 +131,14 @@ def epub_chapters(content, size=6000):
         if spine is None:
             raise ValueError("缺少电子书阅读顺序")
         links = toc_links(archive, items, spine)
-        excluded = {target(package, ref.get("href", ""))[0]
-                    for ref in root.findall("./{*}guide/{*}reference")
-                    if ref.get("type") in {"toc", "copyright-page"} and target(package, ref.get("href", "")) and not target(package, ref.get("href", ""))[1]}
+        chapter_files = {p for (p, _), (_, role) in links.items() if role == "chapter"}
+        excluded = set()
+        for ref in root.findall("./{*}guide/{*}reference"):
+            if ref.get("type") not in {"toc", "copyright-page"}:
+                continue
+            dest = target(package, ref.get("href", ""))
+            if dest and (not dest[1] or dest[0] not in chapter_files):
+                excluded.add(dest[0])
         excluded.update(path for (path, fragment), (name, _) in links.items()
                         if not fragment and name.casefold() in {"版权页", "版權頁", "copyright", "copyright page", "目录", "目錄", "table of contents"})
         chapters, parts = [], []
@@ -125,7 +164,7 @@ def epub_chapters(content, size=6000):
                 continue
             document = xml(archive.read(path))
             body = document.find(".//{*}body")
-            if body is None:
+            if body is None or _is_toc_document(body, path):
                 continue
             if (path, "") in links:
                 mark(links[path, ""])
@@ -142,10 +181,11 @@ def epub_chapters(content, size=6000):
                     mark(entry, label(node) if kind in ("a","p","h1","h2","h3") else "")
                 elif kind in ("p", "h1", "h2", "h3"):
                     line = label(node)
-                    if chapter_heading(line) and not (current and (current.startswith(line) or line.startswith(current))):
-                        start(line)
-                    elif not links and kind == level and line and not re.match(r"^\d+\.\d+", line):
-                        start(line)
+                    if not _is_pure_link_node(node, path, line):
+                        if chapter_heading(line) and not (current and (current.startswith(line) or line.startswith(current))):
+                            start(line)
+                        elif not links and kind == level and line and not re.match(r"^\d+\.\d+", line):
+                            start(line)
                 block = kind in ("p", "div", "section", "li", "br", "tr", "blockquote", "h1", "h2", "h3", "h4")
                 if block:
                     parts.append("\n")

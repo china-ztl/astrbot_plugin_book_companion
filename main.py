@@ -34,6 +34,7 @@ SUMMARY_PROMPT = (
     "例如读射频电路图时留意端口、连接关系和参考面；读实验研究时区分观测结果与作者的解释；"
     "读法律或人文社科案例时，结合事实和语境说明作者如何得出判断。"
     "用本段实际提供的文字或页图作依据，关键细节缺失或看不清时说明。"
+    "按意思自然分成 2 至 3 段，段间用单个换行分隔，不要使用项目符号列表或多余空行。"
     '只输出 JSON 对象：{"summary":"读书笔记"}'
 )
 
@@ -315,8 +316,10 @@ class BookCompanionPlugin(Star):
                 if not chunk:
                     self.pause_reading(book_id)
                     self.store.refresh_status(book_id)
-                    return False, "没有待读的块了"
+                    unit = self.store.book_unit(book_id)
+                    return False, f"本书已读完，没有待读的{unit}了"
                 idx = chunk["idx"]
+                unit = self.store.book_unit(book_id)
                 self.store.mark_reading(book_id, idx)
                 try:
                     summary = await self._summarize(event, book["title"], chunk["text"], book_id, idx)
@@ -326,11 +329,11 @@ class BookCompanionPlugin(Star):
                 except Exception as error:
                     self.store.mark_failed(book_id, idx, error)
                     self.pause_reading(book_id)
-                    logger.warning("[图文读书伴] 《%s》第 %s 块失败: %s", book["title"], idx + 1, error)
+                    logger.warning("[图文读书伴] 《%s》第 %s %s失败: %s", book["title"], idx + 1, unit, error)
                     return False, str(error)
                 self.store.mark_done(book_id, idx, summary)
                 self.store.refresh_status(book_id)
-                logger.info("[图文读书伴] 《%s》第 %s 块完成", book["title"], idx + 1)
+                logger.info("[图文读书伴] 《%s》第 %s %s完成", book["title"], idx + 1, unit)
                 if book_id not in self._continuous or not self.store.next_pending(book_id):
                     if self.store.get_book(book_id)["status"] == "reading":
                         self.pause_reading(book_id)
@@ -791,7 +794,9 @@ class BookCompanionPlugin(Star):
         else:
             book_id = self.store.add_chapters(title, author, plain_sections(text, self.chunk_size))
         book = self.store.get_book(book_id)
-        logger.info("[图文读书伴] 添加《%s》%s 字 / %s 块", title, book["total_chars"], book["chunk_count"])
+        if book:
+            book["unit"] = self.store.book_unit(book_id)
+        logger.info("[图文读书伴] 添加《%s》%s 字 / %s %s", title, book["total_chars"], book["chunk_count"], book.get("unit", "段"))
         result = {"status": "ok", "data": book}
         series = [item for item in similar if item["reason"] == "同系列"]
         if series:
@@ -828,9 +833,10 @@ class BookCompanionPlugin(Star):
                 count, pending = await asyncio.to_thread(
                     self.store.reload_book, book_id, self.chunk_size, source, text_source)
                 book = self.store.get_book(book_id) or {}
-                logger.info("[图文读书伴] 重载《%s》完成：共 %s 块，待读 %s 块（格式=%s）",
-                            book.get("title", book_id), count, pending, fmt or "书架已存内容")
-                return {"status": "ok", "message": f"重载完成，共 {count} 块（保留 {count - pending} 块已读）"}
+                unit = self.store.book_unit(book_id)
+                logger.info("[图文读书伴] 重载《%s》完成：共 %s %s，待读 %s %s（格式=%s）",
+                            book.get("title", book_id), count, unit, pending, unit, fmt or "书架已存内容")
+                return {"status": "ok", "message": f"重载完成，共 {count} {unit}（保留 {count - pending} {unit}已读）"}
             except Exception as error:
                 logger.warning("[图文读书伴] 重载失败 book=%s: %s", book_id, error)
                 return {"status": "error", "message": f"重载失败：{error}"}
@@ -851,12 +857,14 @@ class BookCompanionPlugin(Star):
             return {"status": "ok", "message": "已删除"}
         if action == "reset_failed":
             count = self.store.reset_failed(book_id)
-            return {"status": "ok", "message": f"已重置 {count} 块"}
+            unit = self.store.book_unit(book_id)
+            return {"status": "ok", "message": f"已重置 {count} {unit}"}
         if action == "reset_done":
             until = data.get("until_idx")
             count = self.store.reset_done(book_id, until_idx=until)
-            logger.info("[图文读书伴] 重置已读块 %s 个（book=%s until=%s）", count, book_id, until)
-            return {"status": "ok", "message": f"已把 {count} 块退回待读，可以重新生成读书笔记"}
+            unit = self.store.book_unit(book_id)
+            logger.info("[图文读书伴] 重置已读 %s %s（book=%s until=%s）", count, unit, book_id, until)
+            return {"status": "ok", "message": f"已把 {count} {unit}退回待读，可以重新生成读书笔记"}
         if action in ("archive", "unarchive"):
             archived = action == "archive"
             if not self.store.get_book(book_id):
@@ -875,9 +883,11 @@ class BookCompanionPlugin(Star):
         book_id = str((request.query or {}).get("book_id") or "")
         if not book_id:
             return {"status": "error", "message": "缺少 book_id"}
-        limit = int((request.query or {}).get("limit") or 200)
+        limit = int((request.query or {}).get("limit") or 2000)
         chunks = self.store.list_chunks(book_id, limit=limit)
         book = self.store.get_book(book_id) or {}
+        if book:
+            book["unit"] = self.store.book_unit(book_id)
         return {"status": "ok", "data": {"book": book, "chunks": chunks}}
 
     async def api_search(self):

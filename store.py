@@ -365,12 +365,27 @@ class Store:
                 WHERE b.archived=0 AND c.status='done' AND c.summary!=''""").fetchall()
         return rank_notes(message, rows)
 
+    def book_unit(self, book_id):
+        """返回该书在界面中的展示单位：PDF 为「页」，按章切分为「章」，按字数分段为「段」。"""
+        with self._lock:
+            if self._db.execute("SELECT 1 FROM page_images WHERE book_id=? LIMIT 1", (book_id,)).fetchone():
+                return "页"
+            if self._db.execute(
+                "SELECT 1 FROM chunks WHERE book_id=? AND chapter_title!='' AND chapter_title NOT GLOB '第 [0-9]* 段' LIMIT 1",
+                (book_id,),
+            ).fetchone():
+                return "章"
+        return "段"
+
     def list_books(self, include_archived=False):
         where = "" if include_archived else " WHERE b.archived=0"
         with self._lock:
             rows = self._db.execute(
                 "SELECT b.*, COALESCE((SELECT format FROM ebook_sources s WHERE s.book_id=b.book_id), "
                 "CASE WHEN EXISTS(SELECT 1 FROM page_images p WHERE p.book_id=b.book_id) THEN 'pdf' ELSE '' END) AS source_format, "
+                "CASE WHEN EXISTS(SELECT 1 FROM page_images p WHERE p.book_id=b.book_id) THEN '页' "
+                "WHEN EXISTS(SELECT 1 FROM chunks c WHERE c.book_id=b.book_id AND c.chapter_title!='' AND c.chapter_title NOT GLOB '第 [0-9]* 段') THEN '章' "
+                "ELSE '段' END AS unit, "
                 "(SELECT COALESCE(SUM(c.[end]-c.start),0) FROM chunks c WHERE c.book_id=b.book_id AND c.status='done') AS done_chars,"
                 "(SELECT COUNT(*) FROM chunks c WHERE c.book_id=b.book_id AND c.status='done') AS done_count,"
                 "(SELECT COUNT(*) FROM chunks c WHERE c.book_id=b.book_id AND c.status='failed') AS failed_count"
