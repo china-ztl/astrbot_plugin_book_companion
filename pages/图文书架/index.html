@@ -654,6 +654,11 @@ mark.hl{
   border-left-color:var(--line-strong);
   background:var(--surface);
 }
+.chunk.reading{
+  border-left-color:var(--accent);
+  border-color:color-mix(in srgb,var(--accent) 40%,var(--line));
+  background:var(--accent-soft);
+}
 .chunk.failed{
   border-left-color:var(--danger);
   background:var(--danger-bg);
@@ -2416,14 +2421,18 @@ function renderBook(book, chunks, sharedNotes){
     );
     toolbar.append(g);
   }else{
+    const isReadingNow = book.status === "reading";
     const readGroup = document.createElement("div");
     readGroup.className = "toolbar-group";
+    const stepBtn = mk(isReadingNow ? "正在阅读…" : `读下一${unit}`, "",
+      (_ev, btn) => act("step", book.book_id, `开始读下一${unit}…`, btn),
+      `只读下一${unit}就停，用来试效果`);
+    if (isReadingNow) stepBtn.disabled = true;
     readGroup.append(
-      mk("继续阅读", "primary", () => act("start", book.book_id, "已开始阅读"),
+      mk("继续阅读", "primary", (_ev, btn) => act("start", book.book_id, "已开始阅读", btn),
         `从下一${unit}没读的开始，按设定间隔自动往下读`),
-      mk(`读下一${unit}`, "", () => act("step", book.book_id, `已读一${unit}`),
-        `只读下一${unit}就停，用来试效果`),
-      mk("暂停", "", () => act("pause", book.book_id, "已暂停"),
+      stepBtn,
+      mk("暂停", "", (_ev, btn) => act("pause", book.book_id, "已暂停", btn),
         `停下自动阅读，已经读好的${unit}保留`)
     );
 
@@ -2833,7 +2842,7 @@ function renderBook(book, chunks, sharedNotes){
 
     for (const chunk of visibleChunks.slice(startIdx, endIdx)){
       const box = document.createElement("article");
-      box.className = "chunk" + (chunk.status === "failed" ? " failed" : chunk.status !== "done" && chunk.status !== "reading" ? " pending" : "");
+      box.className = "chunk" + (chunk.status === "failed" ? " failed" : chunk.status === "reading" ? " reading" : chunk.status !== "done" ? " pending" : "");
 
       const head = document.createElement("div");
       head.className = "head";
@@ -2977,14 +2986,19 @@ function appendHighlightedText(parent, text, query){
   if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
 }
 
-async function act(action, bookId, okText){
+async function act(action, bookId, okText, btn){
+  if (btn) btn.disabled = true;
   try{
     const data = await api("/action", { action, book_id: bookId });
     toast(data.message || okText, false);
+    lastShelfSig = "";
+    lastPanelSig = "";
+    await loadBooks(true).catch(() => {});
     await refreshCurrent();
-    await loadBooks().catch(() => {});
   }catch(error){
     diag("请求失败：" + describeError(error)); toast(describeError(error), true);
+  }finally{
+    if (btn && btn.isConnected) btn.disabled = false;
   }
 }
 

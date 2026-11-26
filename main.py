@@ -474,8 +474,11 @@ class BookCompanionPlugin(Star):
         if self._sched_task is None or self._sched_task.done():
             self._sched_task = asyncio.create_task(self._schedule_loop())
 
+    def _active_reading_books(self):
+        return sorted(self._continuous | set(self._tasks.keys()))
+
     def status(self):
-        active = sorted(self._continuous)
+        active = self._active_reading_books()
         return {"reading": next(iter(active), ""), "reading_books": active,
                 "paused": not active, "books": self.store.list_books(), "auto_read": self.auto_read}
 
@@ -498,8 +501,24 @@ class BookCompanionPlugin(Star):
         for target in targets:
             if target in self._continuous:
                 self._continuous.remove(target)
-                self.store.set_book_status(target, "paused")
+                if target not in self._tasks:
+                    self._settle_idle_book_status(target)
+                else:
+                    self.store.set_book_status(target, "paused")
         return True, "已暂停"
+
+    def _settle_idle_book_status(self, book_id):
+        """单章/连续阅读结束或中断时，把仍停在 reading 的书状态准确回落到 done / paused / pending。"""
+        book = self.store.get_book(book_id)
+        if not book or book.get("status") != "reading":
+            return
+        self.store.refresh_status(book_id)
+        book = self.store.get_book(book_id)
+        if not book or book.get("status") != "reading":
+            return
+        listed = [b for b in self.store.list_books(include_archived=True) if b["book_id"] == book_id]
+        done_cnt = int(listed[0].get("done_count") or 0) if listed else 0
+        self.store.set_book_status(book_id, "paused" if done_cnt > 0 else "pending")
 
     async def _maybe_auto_overview(self, book_id, event=None):
         book = self.store.get_book(book_id)
@@ -509,21 +528,29 @@ class BookCompanionPlugin(Star):
             return
         await self.generate_overview(book_id, event=event)
 
-    async def _loop(self, book_id, event, single=False):
+    async def _loop(self, book_id, event, single=False, preset_idx=None):
         try:
             while single or book_id in self._continuous:
                 single = False
                 book = self.store.get_book(book_id)
-                chunk = self.store.next_pending(book_id)
                 if not book or book["archived"]:
                     return False, "书籍已移出书架"
+                if preset_idx is not None:
+                    idx = preset_idx
+                    preset_idx = None
+                    text = self.store.chunk_text(book_id, idx)
+                    chunk = {"idx": idx, "text": text} if text else self.store.next_pending(book_id)
+                else:
+                    chunk = self.store.next_pending(book_id)
                 if not chunk:
-                    self.pause_reading(book_id)
+                    self._continuous.discard(book_id)
                     self.store.refresh_status(book_id)
+                    self._settle_idle_book_status(book_id)
                     unit = self.store.book_unit(book_id)
                     return False, f"本书已读完，没有待读的{unit}了"
                 idx = chunk["idx"]
                 unit = self.store.book_unit(book_id)
+                self.store.set_book_status(book_id, "reading")
                 self.store.mark_reading(book_id, idx)
                 try:
                     summary = await self._summarize(event, book["title"], chunk["text"], book_id, idx)
@@ -532,7 +559,8 @@ class BookCompanionPlugin(Star):
                     raise
                 except Exception as error:
                     self.store.mark_failed(book_id, idx, error)
-                    self.pause_reading(book_id)
+                    self._continuous.discard(book_id)
+                    self._settle_idle_book_status(book_id)
                     logger.warning("[图文读书伴] 《%s》第 %s %s失败: %s", book["title"], idx + 1, unit, error)
                     return False, str(error)
                 self.store.mark_done(book_id, idx, summary)
@@ -542,21 +570,42 @@ class BookCompanionPlugin(Star):
                 if finished:
                     await self._maybe_auto_overview(book_id, event=event)
                 if book_id not in self._continuous or finished:
-                    if (self.store.get_book(book_id) or {}).get("status") == "reading":
-                        self.pause_reading(book_id)
+                    self._settle_idle_book_status(book_id)
                     return True, summary
                 await asyncio.sleep(self.interval)
         finally:
             self._continuous.discard(book_id)
             self._tasks.pop(book_id, None)
+            self._settle_idle_book_status(book_id)
 
-    async def read_one(self, book_id, event=None):
+    def start_one(self, book_id, event=None):
+        """异步启动单章阅读：立刻把书籍和目标章标为 reading，让前端马上显示阅读中交互，且不会因模型耗时触发接口超时。"""
         if book_id in self._reloading:
             return False, "这本书正在重载"
         if book_id in self._tasks:
             return False, "这本书正在阅读中"
-        task = asyncio.create_task(self._loop(book_id, event, single=True))
-        self._tasks[book_id] = task
+        book = self.store.get_book(book_id)
+        if not book or book["archived"]:
+            return False, "请先选择一本在架书籍"
+        chunk = self.store.next_pending(book_id)
+        unit = self.store.book_unit(book_id)
+        if not chunk:
+            self.store.refresh_status(book_id)
+            return False, f"本书已读完，没有待读的{unit}了"
+        idx = chunk["idx"]
+        self.store.set_book_status(book_id, "reading")
+        self.store.mark_reading(book_id, idx)
+        self._tasks[book_id] = asyncio.create_task(self._loop(book_id, event, single=True, preset_idx=idx))
+        label = chunk.get("chapter_title") or f"第 {idx + 1} {unit}"
+        return True, f"开始阅读「{label}」…"
+
+    async def read_one(self, book_id, event=None):
+        ok, message = self.start_one(book_id, event=event)
+        if not ok:
+            return False, message
+        task = self._tasks.get(book_id)
+        if task is None:
+            return True, message
         return await task
 
     def _compute_daily_quota(self, book, schedule, today):
@@ -1389,11 +1438,12 @@ class BookCompanionPlugin(Star):
     async def api_books(self):
         books = self.store.list_books(include_archived=True)
         active = [book for book in books if not book.get("archived")]
+        reading_books = self._active_reading_books()
         return {"status": "ok", "data": {
             "books": books, "active_count": len(active),
             "archived_count": len(books) - len(active),
-            "reading": next(iter(self._continuous), ""), "reading_books": sorted(self._continuous),
-            "paused": not self._continuous, "auto_read": self.auto_read,
+            "reading": next(iter(reading_books), ""), "reading_books": reading_books,
+            "paused": not reading_books, "auto_read": self.auto_read,
             "shelf_limit": self.shelf_limit,
             "ui_theme": str(_cfg(self.config, "ui_theme", "现代书店") or "现代书店"),
             "styles": self.store.list_reading_styles(),
@@ -1510,7 +1560,7 @@ class BookCompanionPlugin(Star):
             _ok, message = self.pause_reading(book_id or None)
             return {"status": "ok", "message": message}
         if action == "step":
-            ok, message = await self.read_one(book_id)
+            ok, message = self.start_one(book_id)
             return {"status": "ok" if ok else "error", "message": message}
         if action == "delete":
             await self._stop_book(book_id)
