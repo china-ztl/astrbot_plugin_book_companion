@@ -527,7 +527,6 @@ html[data-theme="xuanzhi"] .tag.done{
   white-space:pre-wrap;
   line-height:1.78;
   color:var(--ink-soft);
-  max-width:74ch;
   font-size:13.5px;
 }
 mark.hl{
@@ -581,7 +580,6 @@ mark.hl{
   line-height:1.85;
   font-size:14.5px;
   color:var(--ink-soft);
-  max-width:72ch;
 }
 .chunk.pending .sum{color:var(--muted);font-style:italic;font-size:13px}
 .chunk .err{
@@ -1436,7 +1434,7 @@ function renderBook(book, chunks){
 
     const tag = document.createElement("span");
     tag.className = "tag " + statusClass(chunk.status);
-    tag.textContent = statusLabel(chunk.status);
+    tag.textContent = chunk.status === "done" ? "已读" : statusLabel(chunk.status);
     head.append(headTitle, tag);
     box.append(head);
 
@@ -1947,8 +1945,14 @@ document.getElementById("settingsForm").addEventListener("submit", event => {
 function boot(){
   (async () => {
     await initBridge();
-    try{ await loadBooks(); }
-    catch(error){ diag("请求失败：" + describeError(error)); toast(describeError(error), true); }
+    try{
+      const state = await loadBooks();
+      if (!current){
+        const preferred = (state && state.reading && books.find(b => b.book_id === state.reading && !isArchived(b)))
+          || books.find(b => !isArchived(b));
+        if (preferred) await openBook(preferred.book_id);
+      }
+    }catch(error){ diag("请求失败：" + describeError(error)); toast(describeError(error), true); }
     pollTimer = setInterval(() => { loadBooks().then(() => refreshCurrent()).catch(() => {}); }, 5000);
   })();
 }
