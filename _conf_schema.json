@@ -79,5 +79,23 @@
     "type": "bool",
     "default": true,
     "description": "允许模型调用原文检索工具"
+  },
+  "shelf_visibility": {
+    "type": "string",
+    "description": "书架可见范围",
+    "options": [
+      "仅管理员",
+      "所有私聊",
+      "私聊与指定群聊",
+      "所有人"
+    ],
+    "default": "仅管理员",
+    "hint": "仅管理员：限管理员私聊；所有私聊：所有私聊可见、屏蔽群聊；私聊与指定群聊：所有私聊及白名单群聊可见；所有人：所有私聊与全部群聊。阅读管理命令仍限管理员私聊。"
+  },
+  "shelf_allowed_groups": {
+    "type": "text",
+    "default": "",
+    "description": "允许的群聊白名单",
+    "hint": "仅在书架可见范围为「私聊与指定群聊」时生效；填写群号，可用逗号、空格或换行分隔"
   }
 }

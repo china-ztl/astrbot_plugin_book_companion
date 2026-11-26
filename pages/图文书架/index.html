@@ -64,7 +64,7 @@ dialog{border:none;border-radius:14px;padding:0;width:min(680px,92vw);box-shadow
 dialog::backdrop{background:rgba(30,26,22,.42)}
 .dlg{display:flex;flex-direction:column;gap:12px;padding:20px 22px}
 .dlg h2{margin:0;font-size:16px}
-.dlg input,.dlg textarea{width:100%;font:inherit;padding:9px 11px;border:1px solid var(--line);
+.dlg input,.dlg textarea,.dlg select{width:100%;font:inherit;padding:9px 11px;border:1px solid var(--line);
   border-radius:9px;background:#fdfcfa;color:var(--ink)}
 .dlg textarea{height:230px;resize:vertical;line-height:1.6}
 .dlg .row{display:flex;gap:10px}
@@ -168,6 +168,18 @@ dialog::backdrop{background:rgba(30,26,22,.42)}
       </label>
       <label class="field"><span class="lb">自动阅读两块间隔（秒）</span>
         <input id="sIntervalSeconds" type="number" min="2" max="3600" step="1" inputmode="numeric">
+      </label>
+      <label class="field"><span class="lb">书架可见范围</span>
+        <select id="sVisibility">
+          <option value="仅管理员">仅管理员（仅管理员私聊）</option>
+          <option value="所有私聊">所有私聊（屏蔽全部群聊）</option>
+          <option value="私聊与指定群聊">私聊与指定群聊（群聊走白名单）</option>
+          <option value="所有人">所有人（全部私聊与群聊）</option>
+        </select>
+        <small id="sVisibilityHint">阅读管理命令仍限管理员私聊。</small>
+      </label>
+      <label class="field wide" id="sAllowedGroupsWrap" style="display:none"><span class="lb">允许的群聊白名单</span>
+        <textarea id="sAllowedGroups" rows="2" maxlength="2000" placeholder="填写允许可见的群号，可用逗号、空格或换行分隔"></textarea>
       </label>
       <label class="field check"><input id="sShowChapter" type="checkbox"><span>书架里带上读到第几章</span></label>
       <label class="field check"><input id="sAllowSearch" type="checkbox"><span>允许模型检索原文</span></label>
@@ -779,8 +791,33 @@ function asBool(value, def){
   return !!value;
 }
 
+const VISIBILITY_OPTIONS = new Set(["仅管理员", "所有私聊", "私聊与指定群聊", "所有人"]);
+const VISIBILITY_HINTS = {
+  "仅管理员": "仅机器人管理员私聊可见，群聊与普通私聊不可见。",
+  "所有私聊": "所有私聊可查书目、原文、笔记与 PDF 原页，屏蔽全部群聊。",
+  "私聊与指定群聊": "所有私聊及下方白名单内的群聊可见，其他群聊屏蔽。",
+  "所有人": "所有私聊与全部群聊均可见；阅读管理命令仍限管理员私聊。",
+};
+
+function syncVisibilityFields(){
+  const sel = document.getElementById("sVisibility");
+  const mode = sel && VISIBILITY_OPTIONS.has(sel.value) ? sel.value : "仅管理员";
+  const wrap = document.getElementById("sAllowedGroupsWrap");
+  if (wrap) wrap.style.display = mode === "私聊与指定群聊" ? "" : "none";
+  const hint = document.getElementById("sVisibilityHint");
+  if (hint) hint.textContent = VISIBILITY_HINTS[mode] || "";
+}
+
 function fillSettings(config){
   const src = config || configCache || {};
+  const vis = VISIBILITY_OPTIONS.has(src.shelf_visibility) ? src.shelf_visibility : "仅管理员";
+  document.getElementById("sVisibility").value = vis;
+  const groups = document.getElementById("sAllowedGroups");
+  if (groups){
+    const raw = src.shelf_allowed_groups;
+    groups.value = Array.isArray(raw) ? raw.join("\n") : (raw === undefined || raw === null ? "" : String(raw));
+  }
+  syncVisibilityFields();
   for (const item of SET_NUM){
     const el = document.getElementById(item.id);
     if (!el) continue;
@@ -814,7 +851,11 @@ function configNumber(key, def, min, max){
 }
 
 function collectSettings(){
-  const patch = {};
+  const groups = document.getElementById("sAllowedGroups");
+  const patch = {
+    shelf_visibility: document.getElementById("sVisibility").value,
+    shelf_allowed_groups: groups ? String(groups.value || "").trim().slice(0, 2000) : "",
+  };
   for (const item of SET_NUM){
     const el = document.getElementById(item.id);
     patch[item.key] = clampNumber(el ? el.value : "", item.min, item.max,
@@ -944,6 +985,7 @@ document.getElementById("btnArchived").addEventListener("click", () => {
 });
 
 document.getElementById("btnSettings").addEventListener("click", openSettings);
+document.getElementById("sVisibility").addEventListener("change", syncVisibilityFields);
 document.getElementById("btnSettingsCancel").addEventListener("click", () => {
   const el = document.getElementById("settingsDlg");
   if (el && typeof el.close === "function") el.close();

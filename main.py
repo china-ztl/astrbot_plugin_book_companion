@@ -161,7 +161,7 @@ class BookCompanionPlugin(Star):
             # 面板/自动循环触发的阅读没有 event，用最近一次对话的会话兜底
             umo = str(getattr(self, "_last_umo", "") or "")
         if not umo:
-            return "", ""
+            return await self._default_persona(None)
         persona_id = ""
         try:  # 优先级 1：/persona 之类的命令写进去的会话级设置
             cfg = await sp.get_async(scope="umo", scope_id=umo,
@@ -197,13 +197,13 @@ class BookCompanionPlugin(Star):
             pass
         return "", persona_id
 
-    async def _default_persona(self, umo):
+    async def _default_persona(self, umo=None):
         """三级优先级的兜底：全局默认人格。"""
         manager = getattr(self.context, "persona_manager", None)
-        if manager is None or not umo:
+        if manager is None:
             return "", ""
         try:
-            persona = await manager.get_default_persona_v3(umo)
+            persona = await manager.get_default_persona_v3(umo or None)
         except Exception:  # noqa: BLE001
             return "", ""
         if persona is None:
@@ -438,8 +438,41 @@ class BookCompanionPlugin(Star):
         return merged[:limit]
 
     @staticmethod
-    def _can_access(event):
+    def _can_manage(event):
         return event.is_admin() and event.is_private_chat()
+
+    @staticmethod
+    def _event_group_id(event):
+        getter = getattr(event, "get_group_id", None)
+        gid = getter() if callable(getter) else getattr(event, "group_id", "")
+        return str(gid or "").strip()
+
+    def _allowed_groups(self):
+        raw = _cfg(self.config, "shelf_allowed_groups", "")
+        if isinstance(raw, (list, tuple, set)):
+            return {str(item).strip() for item in raw if str(item).strip()}
+        return {item for item in re.split(r"[\s,，;；]+", str(raw or "").strip()) if item}
+
+    def _can_access(self, event):
+        if self._can_manage(event):
+            return True
+        mode = str(_cfg(self.config, "shelf_visibility", "仅管理员") or "仅管理员").strip()
+        if mode == "所有人":
+            return True
+        if mode == "所有私聊":
+            return bool(event.is_private_chat())
+        if mode == "私聊与指定群聊":
+            if event.is_private_chat():
+                return True
+            gid = self._event_group_id(event)
+            return bool(gid) and gid in self._allowed_groups()
+        return False
+
+    def _deny_message(self):
+        mode = str(_cfg(self.config, "shelf_visibility", "仅管理员") or "仅管理员").strip()
+        if mode == "仅管理员":
+            return "个人书架仅供机器人管理员私聊使用。"
+        return "当前会话未开启书架可见权限。"
 
     @filter.on_llm_request()
     async def inject_shelf(self, event: AstrMessageEvent, req):
@@ -454,7 +487,8 @@ class BookCompanionPlugin(Star):
                     tools.remove_tool(name)
                 req.func_tool = tools
             return
-        self._last_umo = str(getattr(event, "unified_msg_origin", "") or "")
+        if self._can_manage(event):
+            self._last_umo = str(getattr(event, "unified_msg_origin", "") or "")
         parts = getattr(req, "extra_user_content_parts", None)
         if parts is None:
             return
@@ -462,15 +496,15 @@ class BookCompanionPlugin(Star):
         books = self.store.list_books()
         if not books:
             return
-        lines = ["【我的书架】已读表示已经写好读书笔记。"]
+        lines = ["【插件提供的读书伴阅读记录】阅读者和笔记作者是当前 AI 助手。已读表示助手已读完相应片段并写好笔记。用户本人的阅读情况需以用户自己的陈述为准。"]
         for book in books[:self.shelf_limit]:
             chapter, _ = self.store.reading_position(book["book_id"]) if self.shelf_show_chapter else ("", 0)
             where = f"，读到{chapter}" if chapter else ""
-            lines.append(f"《{book['title']}》已读 {book['done_chars']}/{book['total_chars']} 字，{book['done_count']}/{book['chunk_count']} 块{where}")
+            lines.append(f"《{book['title']}》读书伴已读 {book['done_chars']}/{book['total_chars']} 字，{book['done_count']}/{book['chunk_count']} 块{where}")
         message = str(getattr(event, "message_str", "") or "")
         for note in self.store.recalled(message):
             source = f"PDF 第 {note['page']} 页" if note["page"] else f"阅读稿第 {note['idx']+1} 块"
-            lines.append(f"【过去读过的笔记】《{note['title']}》{source}：{note['summary']}")
+            lines.append(f"【读书伴先前写下的笔记】《{note['title']}》{source}：{note['summary']}")
         lines.append("聊到人物、情节、作者观点或专业细节时用 bookshelf_search 查原文。需要核对插图、图表或公式时用 bookshelf_page_view。"
                      "说明书名和出处。未读页只能称为本次翻查。")
         part = TextPart(text="\n".join(lines))
@@ -488,7 +522,7 @@ class BookCompanionPlugin(Star):
         if not books:
             yield event.plain_result("书架是空的。在插件面板里添加书籍。")
             return
-        lines = ["📚 书架"]
+        lines = ["📚 读书伴的阅读进度"]
         for book in books[:20]:
             done, total = book.get("done_count", 0), book.get("chunk_count", 0)
             lines.append(f"· {book['title']}（已读 {book['done_chars']:,}/{book['total_chars']:,} 字，{done}/{total} 块，{book['status']}）")
@@ -497,7 +531,7 @@ class BookCompanionPlugin(Star):
     @filter.command("图文读书")
     async def cmd_read(self, event: AstrMessageEvent, keyword: str = ""):
         """读书 <书名关键词> 开始阅读；不带参数则继续上次"""
-        if not self._can_access(event):
+        if not self._can_manage(event):
             return
         books = self.store.list_books()
         if not books:
@@ -520,7 +554,7 @@ class BookCompanionPlugin(Star):
     @filter.command("暂停图文读书")
     async def cmd_pause(self, event: AstrMessageEvent):
         """暂停阅读"""
-        if not self._can_access(event):
+        if not self._can_manage(event):
             return
         ok, message = self.pause_reading()
         yield event.plain_result(message)
@@ -537,7 +571,7 @@ class BookCompanionPlugin(Star):
             chapter_range(string): 可选的章号范围
         """
         if not self._can_access(event):
-            return "个人书架仅供机器人管理员私聊使用。"
+            return self._deny_message()
         if not bool(_cfg(self.config, "allow_search_tool", True)):
             return "原文检索已关闭。"
         matched = self._match_books(book)
@@ -562,7 +596,7 @@ class BookCompanionPlugin(Star):
                 where = self._chapter_of(chapter_cache, hit["book_id"], hit["idx"])
                 label = f" · {where}" if where else ""
                 source, done = self.store.source(hit["book_id"], hit["idx"])
-                mark = f"（{source}，" + ("已读）" if done else "本次翻查，未写笔记）")
+                mark = f"（{source}，" + ("读书伴已读）" if done else "本次翻查，未写笔记）")
                 blocks.append(
                     f"《{hit['title']}》第 {hit['idx'] + 1} 块{label}（{hit['start']}–{hit['end']}）"
                     f"命中度 {hit['score']}，覆盖 {int(hit['coverage'] * 100)}%{mark}\n{hit['snippet']}")
@@ -596,7 +630,7 @@ class BookCompanionPlugin(Star):
             index(int): 第几块（从 1 开始），填 0 表示列出全部已完成的块
         """
         if not self._can_access(event):
-            return "个人书架仅供机器人管理员私聊使用。"
+            return self._deny_message()
         book_id, title = None, ""
         for item in self.store.list_books():
             if not book.strip() or book.strip() in item["title"]:
@@ -610,22 +644,22 @@ class BookCompanionPlugin(Star):
                 if chunk["idx"] + 1 == index:
                     if chunk["status"] != "done":
                         return f"《{title}》第 {index} 块还没读完（{chunk['status']}）。"
-                    return f"《{title}》第 {index} 块读书笔记：\n{chunk['summary']}"
+                    return f"《{title}》第 {index} 块的读书伴笔记：\n{chunk['summary']}"
             return f"《{title}》没有第 {index} 块。"
         if not item["done_count"]:
             return f"《{title}》还没有写完的读书笔记。"
-        return f"《{title}》已读 {item['done_count']}/{item['chunk_count']} 块。用 bookshelf_summary(index=N) 查某一块。"
+        return f"《{title}》读书伴已读 {item['done_count']}/{item['chunk_count']} 块。用 bookshelf_summary(index=N) 查某一块。"
 
     @filter.llm_tool(name="bookshelf_list")
     async def tool_list(self, event: AstrMessageEvent):
-        """列出书架里的所有书、加入时间和阅读进度。"""
+        """列出书架里的所有书、加入时间和 AI 读书伴自己的阅读进度。"""
         if not self._can_access(event):
-            return "个人书架仅供机器人管理员私聊使用。"
+            return self._deny_message()
         books = self.store.list_books()
         if not books:
             return "书架是空的。"
         return "\n".join(
-            f"《{b['title']}》已读 {b['done_chars']}/{b['total_chars']} 字，{b.get('done_count', 0)}/{b['chunk_count']} 块 · "
+            f"《{b['title']}》读书伴已读 {b['done_chars']}/{b['total_chars']} 字，{b.get('done_count', 0)}/{b['chunk_count']} 块 · "
             f"{b['status']} · {_stamp(b.get('created_at'))} 加入"
             for b in books)
 
@@ -639,7 +673,7 @@ class BookCompanionPlugin(Star):
             question(string): 需要从原页核对的问题
         """
         if not self._can_access(event):
-            return "个人书架仅供机器人管理员私聊使用。"
+            return self._deny_message()
         books = self.store.find_books(book) if book.strip() else []
         exact = [b for b in books if b["title"] == book]
         matches = exact or books
