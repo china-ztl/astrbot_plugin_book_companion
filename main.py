@@ -733,7 +733,8 @@ class BookCompanionPlugin(Star):
             "archived_count": len(books) - len(active),
             "reading": next(iter(self._continuous), ""), "reading_books": sorted(self._continuous),
             "paused": not self._continuous, "auto_read": self.auto_read,
-            "shelf_limit": self.shelf_limit}}
+            "shelf_limit": self.shelf_limit,
+            "ui_theme": str(_cfg(self.config, "ui_theme", "现代书店") or "现代书店")}}
 
     async def api_add(self):
         data = await self._payload()
