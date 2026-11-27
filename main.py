@@ -1157,7 +1157,7 @@ class BookCompanionPlugin(Star):
 
         Args:
             query(string): 原文中可能出现的人名、短语或术语，如海瑞、方鸿渐、回波损耗
-            book(string): 可选的书名
+            book(string): 可选的书名或作者名
             chapter_range(string): 可选的章号范围，如 1-20
             expand(bool): 可选，设为 true 时返回更长的原文上下文片段，适合细品文学描写
         """
@@ -1165,6 +1165,8 @@ class BookCompanionPlugin(Star):
             return self._deny_message()
         if not bool(_cfg(self.config, "allow_search_tool", True)):
             return "原文检索已关闭。"
+        umo = str(getattr(event, "unified_msg_origin", "") or "")
+        recent_bid = self._get_recent_book(umo)
         matched = self._match_books(book)
         span = self._parse_chapter_range(chapter_range)
         want = self.max_hits
@@ -1177,13 +1179,27 @@ class BookCompanionPlugin(Star):
             hits, blocked = self._search_books(query, matched, take, snippet_len, max_idx_by_book=limits)
         else:
             hits, blocked = self.store.search_with_meta(
-                query, book_id=None, limit=take, snippet=snippet_len, max_idx_by_book=limits
+                query,
+                book_id=None,
+                limit=take,
+                snippet=snippet_len,
+                max_idx_by_book=limits,
+                preferred_book_id=recent_bid,
             )
         hits, dropped = self._annotate_hits(hits, span)
         hits = hits[:want]
         logger.info("[图文读书伴] bookshelf_search query=%r book=%r range=%r 匹配书=%s 命中=%s 范围滤掉=%s 防剧透隐藏=%s",
                     query, book, chapter_range, [m["title"] for m in matched], len(hits), dropped, blocked)
         if hits:
+            if umo:
+                dominant = (
+                    len(matched) == 1
+                    or len(hits) == 1
+                    or hits[0]["book_id"] == hits[1]["book_id"]
+                    or hits[0]["score"] >= hits[1]["score"] * 1.25
+                )
+                if dominant:
+                    self._touch_recent_book(umo, hits[0]["book_id"])
             chapter_cache = {}
             blocks = []
             for hit in hits:
@@ -1226,12 +1242,15 @@ class BookCompanionPlugin(Star):
         """查看某本书的全书总评、章节目录、指定章节笔记，或按关键词检索自己写过的读书笔记与共读批注。
 
         Args:
-            book(string): 书名关键词，不填则用最近在读的书或跨书搜索笔记
+            book(string): 书名或作者名关键词，不填则用最近在聊的书或跨书搜索笔记
             index(int): 第几块/章（从 1 开始）；填 0 时返回全书总评、目录与共读批注
             query(string): 可选关键词；填写时在自己写过的笔记和共读批注中搜索
         """
         if not self._can_access(event):
             return self._deny_message()
+
+        umo = str(getattr(event, "unified_msg_origin", "") or "")
+        recent_bid = self._get_recent_book(umo)
 
         # 模式 1：按关键词检索自己写过的笔记与共读批注
         if str(query or "").strip():
@@ -1246,9 +1265,13 @@ class BookCompanionPlugin(Star):
                 hits.sort(key=lambda x: -x["score"])
                 hits = hits[:4]
             else:
-                hits = self.store.search_notes(query, book_id=None, limit=4, max_idx_by_book=limits)
+                hits = self.store.search_notes(
+                    query, book_id=None, limit=4, max_idx_by_book=limits, preferred_book_id=recent_bid
+                )
             if not hits:
                 return f"在允许查看的读书笔记与批注里没有找到与「{query}」相关的内容。可以用 bookshelf_search 查原文。"
+            if umo and (len(matched) == 1 or len(hits) == 1 or hits[0]["book_id"] == hits[1]["book_id"]):
+                self._touch_recent_book(umo, hits[0]["book_id"])
             out = []
             for h in hits:
                 prefix = "【共读批注】" if h["kind"] == "shared" else "【读书笔记】"
@@ -1262,11 +1285,16 @@ class BookCompanionPlugin(Star):
             target = matched[0] if matched else None
         else:
             all_books = self.store.list_books()
-            target = all_books[0] if all_books else None
+            if recent_bid:
+                target = next((b for b in all_books if b["book_id"] == recent_bid), None)
+            if target is None:
+                target = all_books[0] if all_books else None
         if not target:
             return "书架里没有这本书。"
 
         book_id, title = target["book_id"], target["title"]
+        if umo:
+            self._touch_recent_book(umo, book_id)
         unit = target.get("unit") or self.store.book_unit(book_id)
         lim = self.store.spoiler_max_idx(book_id)
 

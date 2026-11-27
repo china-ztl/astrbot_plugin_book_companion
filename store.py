@@ -1138,8 +1138,9 @@ class Store:
             return []
         target = normalize_title(name)
         target_series = series_key(name)
+        all_books = self.list_books()
         matched = []
-        for book in self.list_books():
+        for book in all_books:
             title = normalize_title(book["title"])
             if not title:
                 continue
@@ -1148,6 +1149,25 @@ class Store:
                 continue
             if target_series and target_series == series_key(book["title"]):
                 matched.append(book)
+        if matched:
+            return matched
+        # 书名未命中时，兜底按作者名匹配（支持「李娟」「马尔克斯」等写法）
+        query_low = name.lower()
+        for book in all_books:
+            aliases = extract_author_aliases(book.get("author", ""))
+            if not aliases:
+                continue
+            for alias in aliases:
+                if alias == target or alias == query_low:
+                    matched.append(book)
+                    break
+                if len(alias) >= 2 and not all(ord(c) < 128 for c in alias):
+                    if alias in target or (len(target) >= 2 and target in alias):
+                        matched.append(book)
+                        break
+                elif len(alias) >= 3 and re.search(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", query_low):
+                    matched.append(book)
+                    break
         return matched
 
     def find_similar(self, title, cutoff=0.6):
@@ -1398,7 +1418,7 @@ class Store:
 
     # ---------- 检索 ----------
     def _chunk_rows(self, book_id=None):
-        sql = ("SELECT c.book_id,c.idx,c.start,c.\"end\",c.text,c.chapter_title,b.title FROM chunks c"
+        sql = ("SELECT c.book_id,c.idx,c.start,c.\"end\",c.text,c.chapter_title,b.title,b.author FROM chunks c"
                " JOIN books b ON b.book_id=c.book_id WHERE b.archived=0 AND c.status!='skipped'")
         args = []
         if book_id:
@@ -1407,8 +1427,37 @@ class Store:
         with self._lock:
             return self._db.execute(sql, args).fetchall()
 
-    def search_with_meta(self, query, book_id=None, limit=8, snippet=400, max_idx_by_book=None):
-        """带权重原文检索，支持防剧透物理拦截并返回被隐藏条数。"""
+    @staticmethod
+    def _query_book_hints(query, rows):
+        """跨书检索时，检测查询词是否隐含某本书的书名或作者名，用于温和排序加权（不屏蔽他书）。"""
+        raw = str(query or "").strip()
+        if not raw:
+            return set()
+        q_low = raw.lower()
+        q_norm = normalize_title(raw)
+        hints = set()
+        seen = {}
+        for row in rows:
+            bid = row["book_id"]
+            if bid not in seen:
+                seen[bid] = (row["title"], row["author"] if "author" in row.keys() else "")
+        for bid, (title, author) in seen.items():
+            tnorm = normalize_title(title)
+            if len(tnorm) >= 2 and (tnorm in q_norm or tnorm in q_low):
+                hints.add(bid)
+                continue
+            for alias in extract_author_aliases(author):
+                if all(ord(c) < 128 for c in alias):
+                    if len(alias) >= 3 and re.search(rf"(?<![a-z0-9]){re.escape(alias)}(?![a-z0-9])", q_low):
+                        hints.add(bid)
+                        break
+                elif alias in q_norm or alias in q_low:
+                    hints.add(bid)
+                    break
+        return hints
+
+    def search_with_meta(self, query, book_id=None, limit=8, snippet=400, max_idx_by_book=None, preferred_book_id=""):
+        """带权重原文检索，支持防剧透物理拦截、精确短语加权与近期会话温和偏置。"""
         terms = keyword_terms(query)
         if not terms:
             return [], 0
@@ -1424,6 +1473,9 @@ class Store:
                 blocked_rows.append(row)
             else:
                 rows.append(row)
+
+        exact_phrases = _query_phrases(query)
+        query_hints = set() if book_id else self._query_book_hints(query, rows)
 
         def _rank(subset):
             if not subset:
@@ -1449,6 +1501,21 @@ class Store:
             total_terms = len(weighted)
             weights = sorted(weighted, key=lambda item: -item[1])[:40]
 
+            # 为精确短语（如冷门小角色全名、具体台词）计算稀有度加权，防止单字/二字高频子串淹没精确命中
+            phrase_weights = []
+            for ph in exact_phrases:
+                pdf = 0
+                for low, tlow in zip(lowers, title_lowers):
+                    if ph in low or (tlow and ph in tlow):
+                        pdf += 1
+                if pdf == 0:
+                    continue
+                pidf = math.log((total + 1.0) / (pdf + 0.5)) + 1.0
+                if total > 2 and pdf >= total * 0.6:
+                    pidf *= 0.2
+                pbase = 3.2 if len(ph) >= 3 else 1.6
+                phrase_weights.append((ph, pbase * pidf))
+
             hits = []
             for row, low, tlow in zip(subset, lowers, title_lowers):
                 points = []
@@ -1464,15 +1531,41 @@ class Store:
                         score += weight * 2.2
                     if in_body >= 0:
                         count = low.count(term)
-                        score += weight * min(count, 25)
+                        # 对数词频：多次出现有合理增益，但不至于让单一常见词反复刷分盖过精确全名
+                        tf = 1.0 + 0.85 * math.log1p(min(count, 40) - 1)
+                        score += weight * tf
                         pos = in_body
                         for _ in range(min(count, 40)):
                             points.append((pos, weight))
                             pos = low.find(term, pos + 1)
                             if pos < 0:
                                 break
+                for ph, pweight in phrase_weights:
+                    in_body = low.find(ph)
+                    in_title = bool(tlow and ph in tlow)
+                    if in_body < 0 and not in_title:
+                        continue
+                    if in_title:
+                        score += pweight * 1.6
+                    if in_body >= 0:
+                        pcount = low.count(ph)
+                        score += pweight * (1.0 + 0.5 * math.log1p(min(pcount, 20) - 1))
+                        pos = in_body
+                        for _ in range(min(pcount, 20)):
+                            points.append((pos, pweight * 1.4))
+                            pos = low.find(ph, pos + 1)
+                            if pos < 0:
+                                break
                 if score <= 0:
                     continue
+                coverage = matched / total_terms
+                score *= (0.75 + 0.50 * coverage)
+                if not book_id:
+                    bid = row["book_id"]
+                    if bid in query_hints:
+                        score *= 1.45
+                    elif preferred_book_id and bid == preferred_book_id:
+                        score *= 1.22
                 text = row["text"]
                 span = max(120, snippet)
                 if points:
@@ -1486,7 +1579,7 @@ class Store:
                 hits.append({
                     "book_id": row["book_id"], "title": row["title"], "idx": row["idx"],
                     "score": round(score, 2),
-                    "coverage": round(matched / total_terms, 2),
+                    "coverage": round(coverage, 2),
                     "start": row["start"] + lo, "end": row["start"] + hi,
                     "snippet": text[lo:hi],
                 })
@@ -1497,27 +1590,32 @@ class Store:
         blocked_count = 0
         if not hits and blocked_rows:
             # 仅统计是否被防剧透藏住，绝不泄露任何正文
-            q_terms = [t for t, _ in terms[:12]]
+            q_terms = list(dict.fromkeys(exact_phrases + [t for t, _ in terms[:24]]))
             for row in blocked_rows:
                 low = row["text"].lower()
                 if any(t in low for t in q_terms):
                     blocked_count += 1
         return hits, blocked_count
 
-    def search(self, query, book_id=None, limit=8, snippet=400, max_idx_by_book=None):
+    def search(self, query, book_id=None, limit=8, snippet=400, max_idx_by_book=None, preferred_book_id=""):
         hits, _blocked = self.search_with_meta(
-            query, book_id=book_id, limit=limit, snippet=snippet, max_idx_by_book=max_idx_by_book
+            query,
+            book_id=book_id,
+            limit=limit,
+            snippet=snippet,
+            max_idx_by_book=max_idx_by_book,
+            preferred_book_id=preferred_book_id,
         )
         return hits
 
-    def search_notes(self, query, book_id=None, limit=5, max_idx_by_book=None):
-        """检索机器人已写好的读书笔记和共读批注（严格遵守防剧透上限）。"""
+    def search_notes(self, query, book_id=None, limit=5, max_idx_by_book=None, preferred_book_id=""):
+        """检索机器人已写好的读书笔记和共读批注（严格遵守防剧透上限，支持近期书温和加权）。"""
         terms = keyword_terms(query)
         if not terms:
             return []
         limits = max_idx_by_book or {}
         sql = (
-            "SELECT c.book_id, b.title, c.idx, c.chapter_title, c.summary, p.page "
+            "SELECT c.book_id, b.title, b.author, c.idx, c.chapter_title, c.summary, p.page "
             "FROM chunks c JOIN books b ON b.book_id=c.book_id "
             "LEFT JOIN page_images p USING(book_id,idx) "
             "WHERE b.archived=0 AND c.status='done' AND c.summary!=''"
@@ -1529,7 +1627,7 @@ class Store:
         with self._lock:
             rows = self._db.execute(sql, args).fetchall()
             nsql = (
-                "SELECT n.note_id, n.book_id, b.title, n.chunk_idx, n.content, n.source "
+                "SELECT n.note_id, n.book_id, b.title, b.author, n.chunk_idx, n.content, n.source "
                 "FROM shared_notes n JOIN books b ON b.book_id=n.book_id WHERE b.archived=0"
             )
             nargs = []
@@ -1547,6 +1645,7 @@ class Store:
                 "kind": "summary",
                 "book_id": bid,
                 "title": r["title"],
+                "author": r["author"],
                 "idx": r["idx"],
                 "chapter": r["chapter_title"] or (f"PDF 第 {r['page']} 页" if r["page"] else f"第 {r['idx'] + 1} 段"),
                 "text": r["summary"],
@@ -1562,12 +1661,14 @@ class Store:
                 "kind": "shared",
                 "book_id": bid,
                 "title": r["title"],
+                "author": r["author"],
                 "idx": r["chunk_idx"],
                 "chapter": f"第 {r['chunk_idx'] + 1} 章批注" if r["chunk_idx"] >= 0 else "全书共读批注",
                 "text": r["content"],
             })
         if not docs:
             return []
+        query_hints = set() if book_id else self._query_book_hints(query, docs)
         total = len(docs)
         lowers = [(d["chapter"] + "\n" + d["text"]).lower() for d in docs]
         weighted = []
@@ -1588,9 +1689,17 @@ class Store:
             score = 0.0
             for term, w in top_w:
                 if term in low:
-                    score += w * min(low.count(term), 6)
+                    cnt = low.count(term)
+                    score += w * (1.0 + 0.75 * math.log1p(min(cnt, 12) - 1))
             if score > 0:
-                scored.append((round(score, 2), doc))
+                if not book_id:
+                    bid = doc["book_id"]
+                    if bid in query_hints:
+                        score *= 1.45
+                    elif preferred_book_id and bid == preferred_book_id:
+                        score *= 1.22
+                out_doc = {k: v for k, v in doc.items() if k != "author"}
+                scored.append((round(score, 2), out_doc))
         scored.sort(key=lambda item: -item[0])
         return [{**doc, "score": sc} for sc, doc in scored[:limit]]
 
@@ -1714,6 +1823,21 @@ TITLE_NOISE = re.compile(r"[《》〈〉「」『』【】()（）\[\]{}<>\s·�
 SERIES_TAIL = re.compile(r"(第[0-9一二三四五六七八九十百零两]{1,6}[卷册部集篇])$|[（(]?[上中下][册卷）)]?$")
 EDITION_TAIL = re.compile(r"(全本|全集|完整版|完结版|未删减|无删减|精校版|修订版|增订版|典藏版|珍藏版|新版|旧版|第二版|第一版|第三版)$")
 
+AUTHOR_BRACKET_RE = re.compile(r"(?:\[[^\]]*\]|【[^】]*】|\([^)]*\)|（[^）]*）|〔[^〕]*〕|〈[^〉]*〉|<[^>]*>)")
+AUTHOR_SPLIT_RE = re.compile(r"(?:[，、；;/｜|]+|\s+(?:and|与|和|及)\s+|\s*&\s*)", re.IGNORECASE)
+AUTHOR_ROLE_TAIL_RE = re.compile(
+    r"(?:\s*(?:原著|编著|合著|主编|编撰|编译|译著|整理|注释|评注|校注|口述|撰稿|绘著|著|编|译|绘|续|校|注|撰|辑))+$"
+)
+AUTHOR_TRANSLATOR_ONLY_RE = re.compile(r"(?:译|校|注|绘|审订|审校)$")
+AUTHOR_ORG_SUFFIX_RE = re.compile(r"(?:出版社|编辑部|编委会|委员会|工作室|编译组|编写组|课题组|研究院|研究所|学会)$")
+AUTHOR_PLACEHOLDERS = frozenset({
+    "佚名", "未知", "无名", "无名氏", "不详", "未知作者", "群作者", "作者", "编者", "主编",
+    "译者", "编委会", "编辑部", "出版社", "工作室", "团队", "网友", "网络", "整理",
+    "unknown", "anonymous", "anon", "none", "null", "n/a", "various", "admin", "editor", "author",
+    "epub", "pdf", "txt", "mobi", "azw3",
+})
+QUERY_PHRASE_SPLIT_RE = re.compile(r"[，,。！？?!；;：:、（）()《》“”\"'【】\[\]\s]+")
+
 
 def normalize_title(title):
     cleaned = TITLE_NOISE.sub("", str(title or "")).lower()
@@ -1722,6 +1846,83 @@ def normalize_title(title):
 
 def series_key(title):
     return SERIES_TAIL.sub("", normalize_title(title))
+
+
+def extract_author_aliases(author, extra_stopwords=None):
+    """从 books.author 提取可用于书目识别的干净作者名别名列表。
+
+    自动清理国籍/朝代括号（如 [美]、(清)）、署名角色后缀（著/编/续），
+    过滤佚名/机构/译者等干扰项，并为外文译名补充姓氏简称（如「马尔克斯」「海明威」）。
+    """
+    raw = str(author or "").strip()
+    if not raw:
+        return []
+    stop = set(AUTHOR_PLACEHOLDERS)
+    if extra_stopwords:
+        stop.update(extra_stopwords)
+
+    raw_segments = [seg.strip() for seg in AUTHOR_SPLIT_RE.split(raw) if seg.strip()]
+    primary_segs = []
+    translator_segs = []
+    for seg in raw_segments:
+        # 仅在去掉括号后仍有正文时剥离括号标签（如「[美] 海明威」）；若整段都在括号内则保留括号里的姓名
+        stripped = AUTHOR_BRACKET_RE.sub(" ", seg).strip()
+        if not stripped:
+            stripped = re.sub(r"[\[\]【】()（）〔〕〈〉<>]", " ", seg).strip()
+        stripped = re.sub(r"\s+", " ", stripped).strip()
+        if not stripped:
+            continue
+        is_trans_only = bool(AUTHOR_TRANSLATOR_ONLY_RE.search(stripped)) and not re.search(r"(?:编译|译著|著)$", stripped)
+        cleaned = AUTHOR_ROLE_TAIL_RE.sub("", stripped).strip()
+        if not cleaned:
+            continue
+        if is_trans_only:
+            translator_segs.append(cleaned)
+        else:
+            primary_segs.append(cleaned)
+
+    chosen_segs = primary_segs or translator_segs
+    aliases = set()
+    for seg in chosen_segs:
+        if AUTHOR_ORG_SUFFIX_RE.search(seg):
+            continue
+        has_cjk = bool(CJK.search(seg))
+        if has_cjk:
+            norm = normalize_title(seg)
+            if len(norm) >= 2 and norm not in stop:
+                aliases.add(norm)
+            # 外文音译名（如「欧内斯特·海明威」「加西亚·马尔克斯」）：补充末段姓氏
+            parts = [p for p in re.split(r"[·・•\.\-\s]+", seg) if p]
+            if len(parts) >= 2:
+                last = normalize_title(parts[-1])
+                if len(last) >= 2 and last not in stop:
+                    aliases.add(last)
+        else:
+            clean_en = re.sub(r"\s+", " ", re.sub(r"[^A-Za-z0-9.\-'\s]+", " ", seg)).strip().lower()
+            if len(clean_en) >= 3 and clean_en not in stop:
+                aliases.add(clean_en)
+            words = [w for w in re.split(r"[\s.]+", clean_en) if w]
+            if len(words) >= 2 and len(words[-1]) >= 4 and words[-1] not in stop:
+                aliases.add(words[-1])
+    return sorted(aliases, key=len, reverse=True)
+
+
+def _query_phrases(query, limit=6):
+    """从查询串拆出保留完整顺序的短语（长度 >= 2），用于精确匹配冷门人名与台词。"""
+    raw = str(query or "").strip().lower()
+    if not raw:
+        return []
+    out = []
+    seen = set()
+    for seg in QUERY_PHRASE_SPLIT_RE.split(raw):
+        seg = seg.strip()
+        if len(seg) < 2 or seg in seen:
+            continue
+        seen.add(seg)
+        out.append(seg)
+        if len(out) >= limit:
+            break
+    return out
 
 
 def chapter_number(name):
