@@ -13,6 +13,7 @@
 import asyncio
 import base64
 import datetime
+import inspect
 import json
 import math
 import re
@@ -237,9 +238,19 @@ class BookCompanionPlugin(Star):
                 continue
         return items
 
-    def _default_model_label(self):
+    async def _get_using_provider(self, umo=None):
+        """优先调用 AstrBot 4.29+/4.30+ 异步接口获取当前对话模型，低版本自动回退同步接口。"""
+        async_getter = getattr(self.context, "get_using_provider_async", None)
+        if callable(async_getter):
+            return await async_getter(umo=umo)
+        sync_getter = getattr(self.context, "get_using_provider", None)
+        if callable(sync_getter):
+            return sync_getter(umo=umo)
+        return None
+
+    async def _default_model_label(self):
         try:
-            prov = self.context.get_using_provider(umo=self._last_umo or None) if self._last_umo else self.context.get_using_provider()
+            prov = await self._get_using_provider(umo=self._last_umo or None)
             if prov:
                 meta = prov.meta() if callable(getattr(prov, "meta", None)) else None
                 pid = str(getattr(meta, "id", "") or "").strip()
@@ -259,21 +270,63 @@ class BookCompanionPlugin(Star):
                 pid = settings.get("provider_settings", {}).get("default_image_caption_provider_id", "")
             if pid:
                 provider = self.context.get_provider_by_id(pid)
-                if provider:
+                if provider and callable(getattr(provider, "text_chat", None)):
                     return provider
-                logger.warning("[图文读书伴] 指定的读书模型 %r 不存在或已停用，自动回退 AstrBot 默认模型", pid)
+                logger.warning("[图文读书伴] 指定的读书模型 %r 不存在或不支持文本对话，自动回退 AstrBot 默认模型", pid)
             if event is not None:
-                provider = self.context.get_using_provider(umo=event.unified_msg_origin)
+                provider = await self._get_using_provider(umo=event.unified_msg_origin)
                 if provider:
                     return provider
             if self._last_umo:
-                provider = self.context.get_using_provider(umo=self._last_umo)
+                provider = await self._get_using_provider(umo=self._last_umo)
                 if provider:
                     return provider
-            return self.context.get_using_provider()
+            return await self._get_using_provider(umo=None)
         except Exception as error:  # noqa: BLE001
             logger.warning("[图文读书伴] 取模型失败: %s", error)
             return None
+
+    @staticmethod
+    def _extract_config_persona_id(cfg):
+        """从 AstrBot 4.30+ (agent) 或 4.29.x (agent_runner) 配置中读取人格 ID。"""
+        if not isinstance(cfg, dict):
+            return ""
+        agent_cfg = cfg.get("agent")
+        if isinstance(agent_cfg, dict):
+            runner_cfg = agent_cfg.get("config") or {}
+            if agent_cfg.get("runtime") == "astrbot":
+                return str((runner_cfg.get("persona") or {}).get("persona_id") or "")
+            return str(runner_cfg.get("persona_id") or "")
+        runner = cfg.get("agent_runner")
+        if isinstance(runner, dict):
+            runner_cfg = runner.get("config") or {}
+            if runner.get("runner_type") == "local":
+                return str((runner_cfg.get("persona") or {}).get("persona_id") or "")
+            return str(runner_cfg.get("persona_id") or "")
+        return ""
+
+    @staticmethod
+    async def _lookup_persona_by_id(manager, persona_id):
+        """按 ID 从 PersonaManager 取人格正文，同时兼容 v3 同步缓存与旧版异步查询。"""
+        if manager is None or not persona_id:
+            return "", persona_id
+        try:
+            getter_v3 = getattr(manager, "get_persona_v3_by_id", None)
+            if callable(getter_v3):
+                persona = getter_v3(persona_id)
+                if persona is not None:
+                    return _persona_text(persona), persona_id
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            getter = getattr(manager, "get_persona", None)
+            if callable(getter):
+                persona = await getter(persona_id)
+                if persona is not None:
+                    return _persona_text(persona), persona_id
+        except Exception:  # noqa: BLE001
+            pass
+        return "", persona_id
 
     async def _session_persona(self, event):
         umo = str(getattr(event, "unified_msg_origin", "") or "") if event is not None else ""
@@ -281,40 +334,87 @@ class BookCompanionPlugin(Star):
             umo = str(getattr(self, "_last_umo", "") or "")
         if not umo:
             return await self._default_persona(None)
+
+        manager = getattr(self.context, "persona_manager", None)
+
+        # 读取当前对话绑定的 persona_id（兼顾 4.30+ 的 context.conversations 与旧版 conversation_manager）
+        conv_persona_id = None
+        conv_mgr = getattr(self.context, "conversation_manager", None) or getattr(self.context, "conversations", None)
+        if conv_mgr is not None:
+            try:
+                session_id = await conv_mgr.get_curr_conversation_id(umo)
+                if session_id:
+                    conversation = await conv_mgr.get_conversation(umo, session_id)
+                    raw_pid = getattr(conversation, "persona_id", None)
+                    conv_persona_id = str(raw_pid) if raw_pid else None
+            except Exception:  # noqa: BLE001
+                conv_persona_id = None
+
+        # 路径 1：优先使用 AstrBot 官方解析器 resolve_selected_persona（原生兼容 4.29.x 与 4.30.0+ session_overrides）
+        resolver = getattr(manager, "resolve_selected_persona", None)
+        if callable(resolver):
+            try:
+                eff_cfg = self.context.get_config(umo)
+                provider_settings = eff_cfg.get("provider_settings", {}) if isinstance(eff_cfg, dict) else {}
+                candidate_kwargs = {
+                    "umo": umo,
+                    "conversation_persona_id": conv_persona_id,
+                    # 读书笔记在后台生成时不传 webchat，避免触发 ChatUI 专属空人格分支
+                    "platform_name": "",
+                    "provider_settings": provider_settings,
+                }
+                sig = inspect.signature(resolver)
+                has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+                call_kwargs = (
+                    candidate_kwargs if has_var_kw
+                    else {k: v for k, v in candidate_kwargs.items() if k in sig.parameters}
+                )
+                resolved = await resolver(**call_kwargs)
+                if isinstance(resolved, (tuple, list)):
+                    resolved_id = str(resolved[0] or "") if len(resolved) >= 1 else ""
+                    resolved_persona = resolved[1] if len(resolved) >= 2 else None
+                    if resolved_id == "[%None]":
+                        return "", "[%None]"
+                    if resolved_persona is not None:
+                        text = _persona_text(resolved_persona)
+                        if text:
+                            return text, (resolved_id or _persona_id_of(resolved_persona) or "默认")
+                    if resolved_id and resolved_id != "_chatui_default_":
+                        text, pid = await self._lookup_persona_by_id(manager, resolved_id)
+                        if text:
+                            return text, pid
+            except Exception:  # noqa: BLE001
+                pass
+
+        # 路径 2：兜底兼容路径（按 4.30+ session_overrides > 4.29 session_service_config > 对话人格 > 默认人格 顺序解析）
         persona_id = ""
         try:
-            cfg = await sp.get_async(scope="umo", scope_id=umo,
-                                     key="session_service_config", default={})
-            persona_id = str((cfg or {}).get("persona_id") or "")
+            eff_cfg = self.context.get_config(umo)
+            eff_pid = self._extract_config_persona_id(eff_cfg)
+            base_cfg = self.context.get_config(None)
+            base_pid = self._extract_config_persona_id(base_cfg)
+            if eff_pid and eff_pid != base_pid:
+                # 4.30+ 单会话覆盖生效（高于旧对话人格）
+                persona_id = eff_pid
         except Exception:  # noqa: BLE001
             persona_id = ""
+
         if not persona_id:
             try:
-                session_id = await self.context.conversation_manager.get_curr_conversation_id(umo)
-                if session_id:
-                    conversation = await self.context.conversation_manager.get_conversation(
-                        umo, session_id)
-                    persona_id = str(getattr(conversation, "persona_id", "") or "")
+                cfg = await sp.get_async(scope="umo", scope_id=umo,
+                                         key="session_service_config", default={})
+                persona_id = str((cfg or {}).get("persona_id") or "")
             except Exception:  # noqa: BLE001
                 persona_id = ""
-        if not persona_id or persona_id == "[%None]":
+
+        if not persona_id and conv_persona_id:
+            persona_id = conv_persona_id
+
+        if persona_id == "[%None]":
+            return "", "[%None]"
+        if not persona_id:
             return await self._default_persona(umo)
-        manager = getattr(self.context, "persona_manager", None)
-        if manager is None:
-            return "", persona_id
-        try:
-            persona = manager.get_persona_v3_by_id(persona_id)
-            if persona is not None:
-                return _persona_text(persona), persona_id
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            persona = await manager.get_persona(persona_id)
-            if persona is not None:
-                return _persona_text(persona), persona_id
-        except Exception:  # noqa: BLE001
-            pass
-        return "", persona_id
+        return await self._lookup_persona_by_id(manager, persona_id)
 
     async def _default_persona(self, umo=None):
         manager = getattr(self.context, "persona_manager", None)
@@ -1775,7 +1875,7 @@ class BookCompanionPlugin(Star):
             "data": {
                 "config": dict(self.config),
                 "providers": self._list_llm_providers(),
-                "default_model": self._default_model_label(),
+                "default_model": await self._default_model_label(),
             },
         }
 
