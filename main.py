@@ -138,7 +138,7 @@ def _days_between(date_a, date_b):
         return 999
 
 
-@register(PLUGIN_NAME, "图文读书伴", "图文读书伴", "v0.3.0")
+@register(PLUGIN_NAME, "图文读书伴", "图文读书伴", "v0.3.1")
 class BookCompanionPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig = None):
         super().__init__(context)

@@ -1,7 +1,7 @@
 name: astrbot_plugin_book_companion
 display_name: 图文读书伴
 desc: 小说、散文、历史与专业书籍的图文共读伴侣：双主题书架、可自定义阅读风格、杂页软跳过、连贯前情与全书总评、共读防剧透、慢读伴读计划、原文对照与手账导出
-version: v0.3.0
+version: v0.3.1
 author: 图文读书伴
 repo: https://github.com/china-ztl/astrbot_plugin_book_companion
 support_platforms:
