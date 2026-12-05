@@ -23,7 +23,7 @@ from pathlib import Path
 
 from astrbot.api import AstrBotConfig, logger, sp
 from astrbot.api.event import AstrMessageEvent, filter
-from astrbot.api.message_components import File, Reply
+from astrbot.api.message_components import File, Image, Reply
 from astrbot.api.star import Context, Star, StarTools, register
 
 from .pdf_pages import read_pages
@@ -38,6 +38,7 @@ from .store import (
 )
 
 PLUGIN_NAME = "astrbot_plugin_book_companion"
+PLUGIN_VERSION = "v0.3.1"
 
 STYLE_LABELS = {
     "auto": "自动识别",
@@ -138,7 +139,7 @@ def _days_between(date_a, date_b):
         return 999
 
 
-@register(PLUGIN_NAME, "图文读书伴", "图文读书伴", "v0.3.1")
+@register(PLUGIN_NAME, "图文读书伴", "图文读书伴", PLUGIN_VERSION)
 class BookCompanionPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig = None):
         super().__init__(context)
@@ -1248,6 +1249,179 @@ class BookCompanionPlugin(Star):
             share_str = "｜主动分享:开" if sched.get("share_enabled") else ""
             lines.append(f"· 《{b['title']}》：{pace}（每日 {sched.get('time', '21:00')}）· 剩余 {rem} {unit} · {today_str}{share_str}")
         yield event.plain_result("\n".join(lines))
+
+    async def _build_help_snapshot(self, event=None):
+        """采集实时书架、模型、共读与慢读状态，供 /图文帮助 图片卡与纯文本版共用。"""
+        books = self.store.list_books()
+        today = datetime.date.today().isoformat()
+        running_ids = {bid for bid, task in self._tasks.items() if task and not task.done()}
+
+        done_books = 0
+        reading_books = 0
+        pending_books = 0
+        co_books = []
+        slow_books = []
+        enriched = []
+
+        for b in books:
+            bid = b["book_id"]
+            done_cnt = int(b.get("done_count") or 0)
+            total_cnt = int(b.get("readable_count") or b.get("chunk_count") or 0)
+            is_done = (b.get("status") == "done") or (total_cnt > 0 and done_cnt >= total_cnt)
+            is_running = bid in running_ids
+            co_on = bool(b.get("co_read_enabled"))
+            sched = b.get("schedule") or {}
+            slow_on = bool(sched.get("enabled"))
+
+            if is_done:
+                done_books += 1
+            elif is_running or done_cnt > 0:
+                reading_books += 1
+            else:
+                pending_books += 1
+
+            if co_on:
+                co_books.append(b)
+            if slow_on:
+                slow_books.append(b)
+
+            unit = b.get("unit") or "节"
+            pct = 1.0 if is_done else (done_cnt / total_cnt if total_cnt > 0 else 0.0)
+            pct = max(0.0, min(1.0, pct))
+
+            if is_running:
+                badge, badge_type = "在读", "warn"
+            elif co_on:
+                badge, badge_type = "共读", "accent"
+            elif slow_on:
+                badge, badge_type = "慢读", "ok"
+            elif is_done:
+                badge, badge_type = "已读", "muted"
+            elif done_cnt > 0:
+                badge, badge_type = "在读", "warn"
+            else:
+                badge, badge_type = "待读", "muted"
+
+            author = str(b.get("author") or "").strip()
+            style_name = str(b.get("resolved_style_name") or "").strip()
+            meta = f"{author} · {style_name}" if (author and style_name) else (author or style_name)
+
+            if co_on:
+                prog_text = f"{done_cnt}/{total_cnt} {unit} · 共读至第 {int(b.get('co_read_chapter') or 0)} {unit}"
+            elif slow_on:
+                if sched.get("last_run_date") == today:
+                    prog_text = f"{done_cnt}/{total_cnt} {unit} · 今日已读 {int(sched.get('today_done') or 0)} {unit}"
+                else:
+                    prog_text = f"{done_cnt}/{total_cnt} {unit} · 每日 {sched.get('time', '21:00')}"
+            elif is_done:
+                prog_text = "全书已读完 · 已生成总评档案" if b.get("has_overview") else f"全书已读完 · 共 {total_cnt} {unit}"
+            else:
+                prog_text = f"{done_cnt}/{total_cnt} {unit}" + (" · 已生成分章笔记" if done_cnt > 0 else " · 等待开始阅读")
+
+            sort_key = (
+                1 if is_running else 0,
+                1 if co_on else 0,
+                1 if slow_on else 0,
+                1 if (not is_done and done_cnt > 0) else 0,
+                1 if not is_done else 0,
+                float(b.get("created_at") or 0),
+            )
+            raw_title = str(b.get("title") or "").strip()
+            enriched.append((
+                sort_key,
+                {
+                    "badge": badge,
+                    "badge_type": badge_type,
+                    "raw_title": raw_title,
+                    "title": f"《{raw_title}》" if raw_title and not raw_title.startswith("《") else raw_title,
+                    "meta": meta,
+                    "progress_text": prog_text,
+                    "pct": pct,
+                },
+            ))
+
+        enriched.sort(key=lambda x: x[0], reverse=True)
+        top_books = [item for _, item in enriched[:4]]
+
+        if self.provider_id:
+            model_label = self.provider_id
+            model_sub = "已指定读书专用模型"
+        else:
+            default_lbl = await self._default_model_label()
+            model_label = "跟随默认模型"
+            model_sub = default_lbl or "可在网页书架随时切换"
+
+        if co_books:
+            first_co = co_books[0]
+            co_unit = first_co.get("unit") or "章"
+            co_title = str(first_co.get("title") or "")[:9]
+            co_summary = f"{len(co_books)} 本开启"
+            co_detail = f"《{co_title}》锁至第 {int(first_co.get('co_read_chapter') or 0)} {co_unit}" + (" 等" if len(co_books) > 1 else "")
+        else:
+            co_summary = "未开启"
+            co_detail = "发 /共读 书名 章号 可开启"
+
+        if slow_books:
+            slow_summary = f"{len(slow_books)} 本进行中"
+            slow_detail = f"安静时段 {self.quiet_hours}" if self.quiet_hours else f"定时 {slow_books[0]['schedule'].get('time', '21:00')}"
+        else:
+            slow_summary = "未开启"
+            slow_detail = f"安静时段 {self.quiet_hours}" if self.quiet_hours else "网页书架中按书开启"
+
+        return {
+            "version": PLUGIN_VERSION,
+            "date": datetime.date.today().strftime("%Y.%m.%d"),
+            "auto_recall": self.auto_recall,
+            "compact_inject": self.shelf_compact_inject,
+            "quiet_hours": self.quiet_hours,
+            "active_reading_count": len(running_ids),
+            "model_label": model_label,
+            "model_sub": model_sub,
+            "counts": {
+                "total": len(books),
+                "done": done_books,
+                "reading": reading_books,
+                "pending": pending_books,
+            },
+            "co_read_summary": co_summary,
+            "co_read_detail": co_detail,
+            "slow_summary": slow_summary,
+            "slow_detail": slow_detail,
+            "books": top_books,
+        }
+
+    @filter.command("图文帮助")
+    async def cmd_help(self, event: AstrMessageEvent, arg1: str = "", arg2: str = ""):
+        """查看图文读书伴实时帮助卡片（可加：竖版 / 宽版 / 纸墨 / 书店 / 文字）"""
+        if not self._can_access(event):
+            return
+        from .help_card import format_text_help, parse_help_args, render_help_card
+
+        raw_parts = [str(arg1 or "").strip(), str(arg2 or "").strip()]
+        try:
+            full_msg = str(event.get_message_str() or "").strip()
+            m_tail = re.search(r"图文帮助\s+(.+)$", full_msg)
+            if m_tail:
+                raw_parts.append(m_tail.group(1).strip())
+        except Exception:  # noqa: BLE001
+            pass
+        raw_args = " ".join(p for p in raw_parts if p)
+
+        default_theme = str(_cfg(self.config, "ui_theme", "现代书店") or "现代书店")
+        text_only, theme, layout = parse_help_args(raw_args, default_theme=default_theme)
+        snapshot = await self._build_help_snapshot(event)
+
+        if text_only:
+            yield event.plain_result(format_text_help(snapshot))
+            return
+        try:
+            png_bytes = await asyncio.to_thread(
+                render_help_card, snapshot, theme=theme, layout=layout
+            )
+            yield event.chain_result([Image.fromBytes(png_bytes)])
+        except Exception as error:  # noqa: BLE001
+            logger.warning("[图文读书伴] 渲染帮助卡片失败，自动降级为纯文本: %s", error)
+            yield event.plain_result(format_text_help(snapshot))
 
     # ---------------- 模型工具 ----------------
     @filter.llm_tool(name="bookshelf_search")
