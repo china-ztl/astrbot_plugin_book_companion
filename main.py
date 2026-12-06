@@ -38,7 +38,7 @@ from .store import (
 )
 
 PLUGIN_NAME = "astrbot_plugin_book_companion"
-PLUGIN_VERSION = "v0.3.1"
+PLUGIN_VERSION = "v0.3.2"
 
 STYLE_LABELS = {
     "auto": "自动识别",

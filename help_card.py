@@ -417,7 +417,7 @@ def _build_examples(snapshot: dict[str, Any]) -> list[tuple[str, str, str]]:
 
 def format_text_help(snapshot: dict[str, Any]) -> str:
     """基于实时书架快照生成纯文本速查版（`/图文帮助 文字` 或渲染异常降级）。"""
-    version = str(snapshot.get("version") or "v0.3.1")
+    version = str(snapshot.get("version") or "v0.3.2")
     counts = snapshot.get("counts") or {}
     total = int(counts.get("total") or 0)
     done = int(counts.get("done") or 0)
@@ -483,7 +483,7 @@ def _render_wide(snapshot: dict[str, Any], theme_code: str) -> bytes:
     auto_recall = bool(snapshot.get("auto_recall", True))
     compact_inject = bool(snapshot.get("compact_inject", True))
     active_reading = int(snapshot.get("active_reading_count") or 0)
-    version = str(snapshot.get("version") or "v0.3.1")
+    version = str(snapshot.get("version") or "v0.3.2")
     today_str = str(snapshot.get("date") or datetime.date.today().strftime("%Y.%m.%d"))
 
     y_top = M + 8 + 26
@@ -787,7 +787,7 @@ def _render_portrait(snapshot: dict[str, Any], theme_code: str) -> bytes:
     books_show = list(snapshot.get("books") or [])[:3]
     auto_recall = bool(snapshot.get("auto_recall", True))
     active_reading = int(snapshot.get("active_reading_count") or 0)
-    version = str(snapshot.get("version") or "v0.3.1")
+    version = str(snapshot.get("version") or "v0.3.2")
     today_str = str(snapshot.get("date") or datetime.date.today().strftime("%Y.%m.%d"))
 
     header_h = 84
